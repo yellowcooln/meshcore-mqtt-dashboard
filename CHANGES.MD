@@ -1,5 +1,14 @@
 # Changes
 
+## v1.3.6 - Unreleased
+- Updated FastAPI from `0.162.2` to `0.165.0` and Uvicorn from `0.54.0` to `0.55.0`, including current HTTP/WebSocket fixes and explicit Python 3.15 support in Uvicorn.
+- Updated development HTTPX2 from `2.16.0` to `2.17.0`, with its matching HTTPcore2 dependency.
+- Updated the Node 24 LTS container and local development version to `24.22.3`, retaining Python `3.15.2` and Debian trixie.
+- Refreshed the README with a prebuilt-image-first Docker quick start, a current dashboard screenshot, navigation links, and clearer configuration and public API/WebSocket access guidance.
+- Expanded the setup and operations guide for MQTT connections, neighbor uploads, battery telemetry, branding, persistence, upgrades, and troubleshooting.
+- Added an About these projects note with an optional support link.
+- Added the GPL-3.0-only license and aligned the README and npm package metadata.
+
 ## v1.3.5.1 - 2026-11-10
 - Fixed retained neighbors-topic deletions leaving stale topology when live MQTT delivery clears the retain flag; removed observers are cleared from memory, SQLite, and connected clients.
 - Preserved other observers and normal packet ingestion when handling repeated deletions.
