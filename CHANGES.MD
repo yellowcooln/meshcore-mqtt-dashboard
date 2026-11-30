@@ -1,6 +1,6 @@
 # Changes
 
-## v1.3.6 - Unreleased
+## v1.3.6 - 2026-11-30
 - Updated FastAPI from `0.162.2` to `0.165.0` and Uvicorn from `0.54.0` to `0.55.0`, including current HTTP/WebSocket fixes and explicit Python 3.15 support in Uvicorn.
 - Updated development HTTPX2 from `2.16.0` to `2.17.0`, with its matching HTTPcore2 dependency.
 - Updated the Node 24 LTS container and local development version to `24.22.3`, retaining Python `3.15.2` and Debian trixie.
