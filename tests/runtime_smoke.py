@@ -80,12 +80,9 @@ def main():
     dashboard = importlib.import_module("app")
 
     dashboard._init_packet_db()
-    # Seed the compact historical format supported by the existing backfill.
-    # Live MQTT ingestion is exercised separately with the normal writer path.
-    packet = json.dumps(
-      {"packet_type": "5", "route": "F", "hash": "runtime-smoke", "raw": fixture["raw"]},
-      separators=(",", ":"),
-    )
+    # Use the normal packet writer's JSON spacing, not a special compact seed.
+    packet = json.dumps({"packet_type": "5", "route": "F", "hash": "runtime-smoke",
+                         "raw": fixture["raw"]})
     now = time.time() - 2
     with dashboard.packet_db_lock:
       dashboard.packet_db.executemany(

@@ -287,7 +287,11 @@
           <button class="theme-toggle" id="theme-toggle" type="button">Light Mode</button>
           <div class="status-pill" id="status-pill">
             <span class="status-dot"></span>
-            <span id="status-text">Loading</span>
+            <span id="status-text">Connecting…</span>
+          </div>
+          <div class="status-pill" id="channel-pill">
+            <span class="status-dot"></span>
+            <span id="channel-text">Loading</span>
           </div>
         </div>
       </header>
@@ -424,6 +428,7 @@
       </p>
     </div>
 
+    <script src="/static/live-ui.js"></script>
     <script>
       const palette = ["#4aa3ff", "#5de2c5", "#ffbe6b", "#ff7b66", "#b28cff", "#79d36b", "#f96f92", "#8bd3ff"];
       const chartConfigs = [
@@ -436,8 +441,8 @@
       ];
 
       const elements = {
-        statusPill: document.getElementById("status-pill"),
-        statusText: document.getElementById("status-text"),
+        channelPill: document.getElementById("channel-pill"),
+        channelText: document.getElementById("channel-text"),
         reportsCount: document.getElementById("reports-count"),
         nodesCount: document.getElementById("nodes-count"),
         latestBattery: document.getElementById("latest-battery"),
@@ -669,8 +674,8 @@
 
       function renderPayload(payload) {
         const enabled = Boolean(payload.enabled);
-        elements.statusPill.classList.toggle("ready", enabled);
-        elements.statusText.textContent = enabled ? "Channel Ready" : "Channel Disabled";
+        elements.channelPill.classList.toggle("ready", enabled);
+        elements.channelText.textContent = enabled ? "Channel Ready" : "Channel Disabled";
         elements.reportsCount.textContent = formatNumber(payload.stats.reports || 0, 0);
         elements.nodesCount.textContent = formatNumber(payload.stats.nodes || 0, 0);
 
@@ -692,23 +697,72 @@
         chartConfigs.forEach((config) => renderChart(config, payload.entries || [], colorMap, payload.retention_seconds || 0));
       }
 
+      let latestPayload = null;
+      let refreshFailed = false;
+      const renderer = DashboardUI.createRenderScheduler(sections => {
+        if (sections.has("data")) renderPayload(latestPayload);
+        if (!refreshFailed) return;
+        elements.channelPill.classList.toggle("ready", false);
+        elements.channelText.textContent = latestPayload ? "Refresh Failed" : "Load Failed";
+        if (latestPayload) return;
+        elements.reportsCount.textContent = "--";
+        elements.nodesCount.textContent = "--";
+        elements.latestBattery.textContent = "--";
+        elements.latestBatterySub.textContent = "Unable to load decoded battery data.";
+        elements.latestNodes.innerHTML = '<div class="empty-state">Unable to load decoded battery data.</div>';
+        elements.recentTable.innerHTML = '<tr><td colspan="5" class="empty-state">Unable to load decoded battery data.</td></tr>';
+        chartConfigs.forEach(config => {
+          document.getElementById(config.frameId).innerHTML = '<div class="chart-empty">Unable to load chart data.</div>';
+          document.getElementById(config.legendId).innerHTML = "";
+        });
+      });
+
+      function validPayload(data) {
+        const validRow = row => Number.isFinite(row?.ts) && typeof row.sender_name === "string";
+        return typeof data?.enabled === "boolean" && Number.isFinite(data.stats?.reports) &&
+          Number.isFinite(data.stats.nodes) && Array.isArray(data.entries) && data.entries.every(validRow) &&
+          Array.isArray(data.nodes) && data.nodes.every(validRow);
+      }
+
+      let request = null;
+      let refreshPending = false;
+      let initialTimer = null;
+      let requestTimer = null;
       async function loadBatteryInfo() {
+        clearTimeout(initialTimer);
+        if (request) {
+          refreshPending = true;
+          return;
+        }
+        const controller = new AbortController();
+        request = controller;
+        requestTimer = setTimeout(() => controller.abort(), 20000);
         try {
-          const response = await fetch("/batteryinfo/data", { cache: "no-store" });
-          const payload = await response.json();
-          renderPayload(payload);
-        } catch (error) {
-          elements.statusText.textContent = "Load Failed";
-          elements.reportsCount.textContent = "--";
-          elements.nodesCount.textContent = "--";
-          elements.latestBattery.textContent = "--";
-          elements.latestBatterySub.textContent = String(error);
-          elements.latestNodes.innerHTML = '<div class="empty-state">Unable to load decoded battery data.</div>';
-          elements.recentTable.innerHTML = '<tr><td colspan="5" class="empty-state">Unable to load decoded battery data.</td></tr>';
-          chartConfigs.forEach((config) => {
-            document.getElementById(config.frameId).innerHTML = '<div class="chart-empty">Unable to load chart data.</div>';
-            document.getElementById(config.legendId).innerHTML = "";
+          const response = await fetch("/batteryinfo/data", {
+            cache: "no-store", referrerPolicy: "no-referrer", signal: controller.signal,
           });
+          if (!response.ok) throw new Error("Battery data unavailable");
+          const payload = await response.json();
+          if (request !== controller) return;
+          if (!validPayload(payload)) throw new Error("Invalid battery data");
+          const initial = !latestPayload;
+          latestPayload = payload;
+          refreshFailed = false;
+          renderer.request("data");
+          if (initial) renderer.flush();
+        } catch {
+          if (request !== controller) return;
+          refreshFailed = true;
+          renderer.request("error");
+        } finally {
+          if (request === controller) {
+            clearTimeout(requestTimer);
+            request = null;
+            if (refreshPending) {
+              refreshPending = false;
+              loadBatteryInfo();
+            }
+          }
         }
       }
 
@@ -718,7 +772,24 @@
       });
 
       initTheme();
-      loadBatteryInfo();
+      DashboardUI.whileActive(() => {
+        // Subscribe before fetching to close the startup gap. Still load the
+        // page if WebSockets are blocked, and periodically age out old data.
+        initialTimer = setTimeout(loadBatteryInfo, 1000);
+        const fallback = setInterval(loadBatteryInfo, 60000);
+        return () => {
+          clearTimeout(initialTimer);
+          clearTimeout(requestTimer);
+          clearInterval(fallback);
+          refreshPending = false;
+          request?.abort();
+          request = null;
+        };
+      });
+      DashboardUI.connectStream("battery", message => {
+        if (message.type === "snapshot" || message.type === "battery_update") loadBatteryInfo();
+        else if (message.type !== "broker_status") return false;
+      });
     </script>
   </body>
 </html>

@@ -442,7 +442,7 @@
           <button class="theme-toggle" id="theme-toggle" type="button">Light Mode</button>
           <div class="status-pill" id="status-pill">
             <span class="status-dot"></span>
-            <span id="status-text">Disconnected</span>
+            <span id="status-text">Connecting…</span>
           </div>
         </div>
       </header>
@@ -673,8 +673,6 @@
       };
 
       const elements = {
-        statusPill: document.getElementById("status-pill"),
-        statusText: document.getElementById("status-text"),
         brokerChip: document.getElementById("broker-chip"),
         brokerTransport: document.getElementById("broker-transport"),
         ppsTotal: document.getElementById("pps-total"),
@@ -750,12 +748,12 @@
           }))
           .filter((bucket) => bucket.ts > 0)
           .sort((a, b) => a.ts - b.ts)
-          .slice(-historySeconds);
+          .slice(-(historySeconds + 1));
       }
 
-      function normalizeTraffic(traffic, currentHistory = []) {
+      function normalizeTraffic(traffic) {
         const value = traffic || {};
-        const historySeconds = Math.max(60, Number(value.history_seconds) || 180);
+        const historySeconds = Math.max(1, Number(value.history_seconds) || 180);
         const history = normalizeHistory(value.history, historySeconds);
         const bucketSeconds = Math.max(
           1,
@@ -774,7 +772,7 @@
           payload_rates: normalizeCounts(PAYLOAD_KEYS, value.payload_rates),
           top_talkers: Array.isArray(value.top_talkers) ? value.top_talkers : [],
           bursts: Array.isArray(value.bursts) ? value.bursts : [],
-          history: history.length ? history : normalizeHistory(currentHistory, historySeconds),
+          history,
         };
       }
 
@@ -902,55 +900,47 @@
         renderScheduler.flush();
       }
 
-      function appendTrafficEvent(currentHistory, traffic, event) {
-        const historySeconds = traffic.history_seconds;
-        const bucketSeconds = Math.max(1, Number(traffic.bucket_seconds) || 1);
-        const eventTs = Math.floor(Number(event && event.ts) || 0);
-        if (!eventTs) return normalizeHistory(currentHistory, historySeconds);
-        const cutoff = eventTs - historySeconds + 1;
-        const bucketTs = Math.floor(eventTs / bucketSeconds) * bucketSeconds;
-        const next = normalizeHistory(currentHistory, historySeconds)
-          .filter((bucket) => (bucket.ts + bucketSeconds - 1) >= cutoff)
-          .map((bucket) => ({
-            ts: bucket.ts,
-            bucket_seconds: bucket.bucket_seconds || bucketSeconds,
-            total: bucket.total,
-            route_counts: normalizeCounts(ROUTE_KEYS, bucket.route_counts),
-            payload_counts: normalizeCounts(PAYLOAD_KEYS, bucket.payload_counts),
-          }));
-        let bucket = next.find((entry) => entry.ts === bucketTs);
-        if (!bucket) {
-          bucket = {
-            ts: bucketTs,
-            bucket_seconds: bucketSeconds,
-            total: 0,
-            route_counts: emptyCounts(ROUTE_KEYS),
-            payload_counts: emptyCounts(PAYLOAD_KEYS),
-          };
-          next.push(bucket);
-          next.sort((a, b) => a.ts - b.ts);
-        }
-        bucket.total += 1;
-        if (ROUTE_KEYS.includes(event.route)) {
-          bucket.route_counts[event.route] += 1;
-        } else {
-          bucket.route_counts.other += 1;
-        }
-        if (PAYLOAD_KEYS.includes(event.payload)) {
-          bucket.payload_counts[event.payload] += 1;
-        } else {
-          bucket.payload_counts.other += 1;
-        }
-        const maxBuckets = Math.max(1, Math.ceil(historySeconds / bucketSeconds));
-        return next
-          .filter((entry) => (entry.ts + bucketSeconds - 1) >= cutoff)
-          .slice(-maxBuckets);
+      function validTraffic(traffic) {
+        return Number.isFinite(traffic?.unique_packets_total) &&
+          [traffic.top_talkers, traffic.bursts].every(rows => rows === undefined ||
+            (Array.isArray(rows) && rows.every(window.DashboardUI.isRecord)));
       }
 
       function applyTrafficUpdate(message) {
-        const nextTraffic = normalizeTraffic(message.traffic, state.traffic.history);
-        nextTraffic.history = appendTrafficEvent(state.traffic.history, nextTraffic, message.event || null);
-        state.traffic = nextTraffic;
+        if (!validTraffic(message.traffic) || ("event" in message) === ("events" in message)) return false;
+        const events = "events" in message ? message.events : [message.event];
+        if (!Array.isArray(events) || !events.length || !events.every(event =>
+          Number.isFinite(event?.ts) && event.ts > 0 && typeof event.route === "string" &&
+          typeof event.payload === "string")) return false;
+
+        // The summary describes the end of the batch. Accumulate all of its
+        // events before trimming/sorting once, even when painting is paused.
+        const next = normalizeTraffic(message.traffic);
+        const width = next.bucket_seconds;
+        const buckets = new Map(state.traffic.history.map(bucket => [bucket.ts, bucket]));
+        let newest = 0;
+        for (const event of events) {
+          newest = Math.max(newest, Math.floor(event.ts));
+          const ts = Math.floor(event.ts / width) * width;
+          if (!buckets.has(ts)) {
+            buckets.set(ts, {
+              ts, bucket_seconds: width, total: 0,
+              route_counts: emptyCounts(ROUTE_KEYS), payload_counts: emptyCounts(PAYLOAD_KEYS),
+            });
+          }
+          const bucket = buckets.get(ts);
+          bucket.total += 1;
+          bucket.route_counts[ROUTE_KEYS.includes(event.route) ? event.route : "other"] += 1;
+          bucket.payload_counts[PAYLOAD_KEYS.includes(event.payload) ? event.payload : "other"] += 1;
+        }
+        // Keep the partial leading bin until it has fully expired. An aligned
+        // retention window can intersect one more bin than its nominal size.
+        const cutoff = newest - next.history_seconds;
+        next.history = Array.from(buckets.values())
+          .filter(bucket => bucket.ts + width > cutoff)
+          .sort((a, b) => a.ts - b.ts)
+          .slice(-(Math.ceil(next.history_seconds / width) + 1));
+        state.traffic = next;
         renderScheduler.request("traffic", "charts");
       }
 
@@ -960,9 +950,6 @@
       }
 
       function renderBroker() {
-        const connected = Boolean(state.broker.connected);
-        elements.statusPill.classList.toggle("connected", connected);
-        elements.statusText.textContent = connected ? "Connected" : "Disconnected";
         elements.brokerChip.textContent = brokerLabel();
         const transport = state.broker.transport || "tcp";
         const tls = state.broker.tls ? "TLS" : "Plain";
@@ -1439,16 +1426,17 @@
 
       function init() {
         initTheme();
-        const scheme = location.protocol === "https:" ? "wss" : "ws";
-        const ws = new WebSocket(`${scheme}://${location.host}/ws?page=traffic`);
-        ws.addEventListener("message", (event) => {
-          const data = JSON.parse(event.data);
+        window.DashboardUI.connectStream("traffic", data => {
           if (data.type === "snapshot") {
+            if (!validTraffic(data.traffic) || !Array.isArray(data.traffic.history) ||
+                !data.traffic.history.every(bucket => Number.isFinite(bucket?.ts) && Number.isFinite(bucket.total))) return false;
             applySnapshot(data);
           } else if (data.type === "traffic_update") {
-            applyTrafficUpdate(data);
+            return applyTrafficUpdate(data);
           } else if (data.type === "broker_status") {
             applyBrokerUpdate(data.broker);
+          } else {
+            return false;
           }
         });
 
@@ -1469,7 +1457,7 @@
           renderScheduler.request("charts");
         });
 
-        setInterval(() => {
+        window.DashboardUI.pageInterval(() => {
           renderScheduler.request("metrics");
         }, 5000);
       }

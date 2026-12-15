@@ -7,6 +7,29 @@ let clock = 0;
 let sequence = 0;
 const timers = new Map();
 const listeners = new Map();
+function listen(name, fn) {
+  if (!listeners.has(name)) listeners.set(name, new Set());
+  listeners.get(name).add(fn);
+}
+function emit(name, event = {}) { listeners.get(name)?.forEach(fn => fn(event)); }
+const sockets = [];
+const requests = [];
+function fetch(url, options) {
+  return new Promise((resolve, reject) => {
+    const request = {url, options, resolve, reject};
+    requests.push(request);
+    options.signal?.addEventListener('abort', () => {
+      if (!request.allowLateResponse) reject(new Error('aborted'));
+    });
+  });
+}
+class WebSocket {
+  constructor(url) { this.url = url; this.listeners = {}; this.closed = false; sockets.push(this); }
+  addEventListener(name, fn) { this.listeners[name] = fn; }
+  emit(name, event = {}) { this.listeners[name]?.(event); }
+  sendFrame(data) { this.emit('message', {data: JSON.stringify(data)}); }
+  close() { this.closed = true; }
+}
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {};
@@ -19,6 +42,8 @@ class Element {
   get firstChild() { return this.children[0] || null; }
   get nextSibling() { if (!this.parentNode) return null; return this.parentNode.children[this.parentNode.children.indexOf(this) + 1] || null; }
   addEventListener(name, fn) { this.events.set(name, fn); }
+  append(...children) { children.forEach(child => this.appendChild(child)); }
+  replaceChildren(...children) { this.innerHTML = ''; this.append(...children); }
   appendChild(el) { return this.insertBefore(el, null); }
   insertBefore(el, before) {
     if (el === before) return el;
@@ -28,6 +53,7 @@ class Element {
   remove() { if (this.parentNode) { const p = this.parentNode; p.children.splice(p.children.indexOf(this), 1); this.parentNode = null; } }
   removeChild(el) { el.remove(); }
   setAttribute(name, value) { this[name] = value; }
+  getAttribute(name) { return this[name]; }
   removeAttribute(name) { delete this[name]; }
 }
 const elements = new Map();
@@ -35,24 +61,34 @@ const document = {
   hidden: false, documentElement: new Element('html'),
   getElementById(id) { if (!elements.has(id)) elements.set(id, new Element(id === 'node-table' ? 'tbody' : 'div')); return elements.get(id); },
   createElement(tag) { return new Element(tag); },
-  addEventListener(name, fn) { listeners.set(name, fn); },
-  removeEventListener(name) { listeners.delete(name); },
+  createElementNS(ns, tag) { return new Element(tag); },
+  addEventListener: listen,
+  removeEventListener(name, fn) { listeners.get(name)?.delete(fn); },
 };
 const sandbox = { console, document, performance: { now: () => clock }, Date, Map, Set,
-  location: { protocol: 'http:', host: 'fixture' },
+  WebSocket, fetch, AbortController, location: { protocol: 'https:', host: 'fixture.invalid:8443', search: '?token=not-for-sockets' },
   localStorage: { getItem: () => null, setItem() {} },
   setTimeout(fn, delay) { const id = ++sequence; timers.set(id, { fn, due: clock + Math.max(0, delay) }); return id; },
-  clearTimeout(id) { timers.delete(id); }, setInterval() { return 0; },
-  addEventListener() {}, removeEventListener() {},
+  clearTimeout(id) { timers.delete(id); },
+  setInterval(fn, ms) { const id = ++sequence; timers.set(id, { fn, due: clock + ms, ms }); return id; },
+  clearInterval(id) { timers.delete(id); },
+  addEventListener: listen, removeEventListener(name, fn) { listeners.get(name)?.delete(fn); },
 };
+document.getElementById('status-filter').value = 'all';
 sandbox.window = sandbox;
 const context = vm.createContext(sandbox);
-const shared = path.join(root, 'backend/static/live-ui.js');
-if (fs.existsSync(shared)) vm.runInContext(fs.readFileSync(shared, 'utf8'), context);
-const html = fs.readFileSync(path.join(root, 'backend/static/index.html'), 'utf8');
-let script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-assert.equal((script.match(/      init\(\);/g) || []).length, 1);
-script = script.replace('      init();', '      /* Network startup omitted by fixture. */');
+const mode = process.argv[2];
+const fixture = mode === 'stream' ? JSON.parse(fs.readFileSync(0, 'utf8')) : null;
+const shared = fixture?.shared ?? fs.readFileSync(path.join(root, 'backend/static/live-ui.js'), 'utf8');
+vm.runInContext(shared, context);
+const html = fixture?.html ?? fs.readFileSync(path.join(root, 'backend/static/index.html'), 'utf8');
+const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+assert.equal(scripts.length, 1);
+let script = scripts[0][1];
+if (!fixture) {
+  assert.equal((script.match(/      init\(\);/g) || []).length, 1);
+  script = script.replace('      init();', '      /* Network startup omitted by fixture. */');
+}
 vm.runInContext(script, context);
 const run = code => vm.runInContext(code, context);
 function advance(ms) {
@@ -60,11 +96,14 @@ function advance(ms) {
   for (;;) {
     const next = [...timers].filter(([, t]) => t.due <= end).sort((a, b) => a[1].due - b[1].due)[0];
     if (!next) break;
-    timers.delete(next[0]); clock = next[1].due; next[1].fn();
+    clock = next[1].due;
+    if (next[1].ms) next[1].due += next[1].ms;
+    else timers.delete(next[0]);
+    next[1].fn();
   }
   clock = end;
 }
-function visibility(hidden) { document.hidden = hidden; listeners.get('visibilitychange')?.(); }
+function visibility(hidden) { document.hidden = hidden; emit('visibilitychange'); }
 function instrument(keepNodes = false) {
   run('globalThis.paints={nodes:0,stats:0,detail:0,broker:0,brokerDetail:0,sys:0};');
   for (const [fn, key] of [['renderNodes','nodes'],['renderStats','stats'],['renderNodeDetail','detail'],['renderBroker','broker'],['renderBrokerDetail','brokerDetail'],['renderSys','sys']]) {
@@ -72,7 +111,7 @@ function instrument(keepNodes = false) {
     run(`${fn}=()=>{paints.${key}++};`);
   }
 }
-const mode = process.argv[2];
+
 if (mode === 'burst' || mode === 'hidden') {
   instrument();
   run('applySnapshot({nodes:[],broker:{connected:true},stats:{messages_total:0}})'); advance(1000);
@@ -119,4 +158,10 @@ if (mode === 'burst' || mode === 'hidden') {
   elements.get('node-sort').value = 'recent'; run('renderNodes()');
   assert.equal(table.children[0].children[1].textContent, 'Zulu', 'recent-first must remain available');
   console.log(JSON.stringify({mode, stableRows:true, recentSort:true}));
+} else if (mode === 'stream') {
+  require('./stream_ui_checks.cjs')({ fixture, sockets, timers, emit, run, advance, visibility,
+    requests, element: document.getElementById }).catch(error => {
+      console.error(error);
+      process.exitCode = 1;
+    });
 } else { throw new Error('Unknown mode'); }

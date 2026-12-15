@@ -8,7 +8,7 @@ import threading
 
 PAGES = {
   "dashboard": {"node_update", "node_remove", "stats_update", "sys_update"},
-  "neighbors": {"neighbors_update"},
+  "neighbors": {"neighbors_delta"},
   "traffic": {"traffic_update"},
   "battery": {"battery_update"},
 }
@@ -80,7 +80,7 @@ class Delivery:
           else:
             v.pending.append(message)
 
-  def collect(self, traffic, topology):
+  def collect(self, traffic):
     """Take one consistent batch under the same ingest gate as subscriptions."""
     batches = []
     with self.lock:
@@ -88,7 +88,7 @@ class Delivery:
         if v.pending or v.overflow:
           batches.append((v, v.pending))
           v.pending = []
-    summary = neighbors = None
+    summary = None
     result = []
     for v, messages in batches:
       out = []
@@ -99,10 +99,18 @@ class Delivery:
               summary = traffic()
             events = [item["event"] for item in group]
             out.append({"type": kind, "events": events, "traffic": summary})
-          elif v.page and kind == "neighbors_update":
-            if neighbors is None:
-              neighbors = topology()
-            out.append({"type": kind, "neighbors": neighbors})
+          elif v.page and kind == "neighbors_delta":
+            # Last mutation per observer wins; other observers are independent.
+            changed, names = {}, {}
+            for item in group:
+              names.update(item["names"])
+              for row in item["upsert"]:
+                changed[row["observer_id"]] = row
+              for key in item["removed"]:
+                changed[key] = None
+            out.append({"type": kind, "names": names,
+                        "upsert": [row for row in changed.values() if row],
+                        "removed": [key for key, row in changed.items() if not row]})
           elif v.page and kind in ("battery_update", "stats_update"):
             out.append(list(group)[-1])
           else:

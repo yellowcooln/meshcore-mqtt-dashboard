@@ -52,3 +52,28 @@ def test_callback_survives_an_error(client, monkeypatch, capsys):
   assert dashboard.message_total == 1
   assert client.get("/health").json()["mqtt"]["callback_errors_total"] == before + 1
   assert secret not in capsys.readouterr().out
+
+
+def test_real_lifespan_workers_commit_and_drain(tmp_path, monkeypatch):
+  import sqlite3
+  from contextlib import closing
+  db = tmp_path / "lifecycle.db"
+  monkeypatch.setattr(dashboard, "PACKET_DB_PATH", str(db))
+  monkeypatch.setattr(dashboard, "BATTERYINFO_ENABLED", True)
+  monkeypatch.setattr(dashboard, "BATTERYINFO_CHANNEL_KEY", "12" * 16)
+  monkeypatch.setattr(dashboard, "start_mqtt", lambda: None)
+  monkeypatch.setattr(dashboard, "stop_mqtt", lambda: None)
+  with TestClient(dashboard.app) as client:
+    data = client.get("/health").json()
+    assert data["writer"]["healthy"] and data["writer"]["running"]
+    assert data["decoder"]["healthy"]
+    decoder = dashboard._decoder.child
+    for i in range(32):
+      dashboard.mqtt_on_message(None, None, SimpleNamespace(
+        topic="meshcore/test/node/packets", retain=False,
+        payload=('{"packet_type":"2","hash":"n%d"}' % i).encode()))
+  assert dashboard.packet_db is dashboard._decoder is dashboard._writer is None
+  assert decoder.poll() is not None
+  with closing(sqlite3.connect(db)) as conn:
+    assert conn.execute("SELECT COUNT(*) FROM packets").fetchone()[0] == 32
+    assert conn.execute("SELECT COUNT(*) FROM traffic_events").fetchone()[0] == 32

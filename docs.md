@@ -208,6 +208,33 @@ curl -fsS http://localhost:8081/neighbors/data
 `/traffic/packets` accepts required epoch-time `start` and `end` parameters and an
 optional result limit. `/ws` supplies an initial snapshot and live updates.
 
+### Connection recovery and monitoring
+
+`/health` is public. A healthy response is HTTP 200. HTTP 503 indicates a
+disconnected MQTT client, stopped network loop, unavailable broadcaster,
+failed or saturated SQLite writer, or an unhealthy enabled battery decoder.
+Use this endpoint for readiness monitoring, not as an instruction to restart
+on every broker outage. A quiet mesh alone is not a failure. Check
+`mqtt.last_rx_at` (Unix seconds), `mqtt.callback_errors_total`,
+`broadcaster.queue_depth`, `broadcaster.overflows_total`,
+`broadcaster.send_failures_total` and `writer.queue_depth` alongside uptime.
+The response contains no channel keys, broker credentials or packet bodies.
+
+Existing WebSocket clients can continue to use `/ws`. The browser opts into
+`/ws?page=dashboard&stream=2` (also `traffic`, `neighbors` or `battery` when
+Battery Info is enabled). Each connection starts with a page snapshot at
+revision zero. Each subsequent frame, including heartbeats, has a `base`
+matching the previous `revision` and advances by one. Reconnect for a fresh
+snapshot after any gap, disconnect or prolonged silence. Stream status and
+MQTT connectivity are separate: an offline browser can recover without
+restarting the broker. No API token is needed for browser reconnection.
+
+Traffic batches contain an ordered `events` array and the latest summary.
+`neighbors_delta` replaces complete outgoing observer lists in `upsert` and
+removes IDs in `removed`. A `battery_update` is a notification to refetch
+`/batteryinfo/data`, not a copy of a report. Battery Info also refreshes once
+per minute and keeps the last good chart on transient failures.
+
 Payload redaction covers recognized sensitive fields and IP/MAC patterns, while
 preserving version-style `client_version` values. It is not complete
 anonymization: names, public keys, topology, and other operational information
@@ -219,7 +246,15 @@ The standard Compose mount is `./data:/data`, with SQLite at
 `/data/packets.db` (`PACKET_DB_PATH`). Keep that mount when replacing containers.
 
 - `PACKET_RETENTION_SECONDS` defaults to `7200` (two hours) and is clamped to
-  `0`–`86400` seconds. Packet history is purged on writes.
+  `0`–`86400` seconds. Zero disables new packet and traffic history writes.
+  A background writer batches up to 128 rows at a time, normally waiting at
+  most 50 ms for a batch. Queries can briefly lag live events. A full queue
+  slows ingestion rather than discarding queued rows. Use graceful shutdown:
+  a forced kill can lose writes that have not committed yet.
+- Cleanup runs even while idle, in bounded transactions. Battery reports expire
+  according to `BATTERYINFO_RETENTION_SECONDS`, not the packet cutoff. On startup
+  a configured decoder checks retained packets for missing reports. Previously
+  purged reports cannot be recovered without a retained source packet or backup.
 - `STATS_WINDOW_SECONDS` controls short-window statistics; Traffic uses the
   retained history rather than only this short window.
 - Node names are cached from saved packet records at startup, but the full live
@@ -302,7 +337,10 @@ when reporting a problem.
 | --- | --- |
 | `backend/app.py` | FastAPI routes, MQTT lifecycle, SQLite state, decoding, and live broadcasts. |
 | `backend/static/index.html` | Node dashboard. |
-| `backend/static/traffic.html` | Traffic charts and packet drilldown. |
+| `backend/static/traffic.html` | Traffic charts, top talkers and bursts. |
+| `backend/live_stream.py` | Page subscriptions, flow control and stream revisions. |
+| `backend/packet_writer.py` | Batched SQLite writes and expiry. |
+| `backend/static/live-ui.js` | Browser stream recovery and render scheduling. |
 | `backend/static/neighbors.html` | Topology graph and link table. |
 | `backend/static/batteryinfo.html` | Optional decoded telemetry page. |
 | `backend/static/dashboard.css` | Shared page styling. |
@@ -317,6 +355,11 @@ pip install -r requirements-dev.txt
 npm ci --prefix backend
 pytest -q
 ```
+
+Run `python tools/benchmark.py --packets 1000` for a synthetic local replay.
+It calls the MQTT handler without connecting to a broker, uses loopback HTTP
+and WebSockets, and verifies retained counts in a temporary SQLite database
+on shutdown. Reported JSON sizes exclude transport compression.
 
 Node.js is required for decoder tests. See [CONTRIBUTING.md](./CONTRIBUTING.md)
 for contribution guidance. The workflow files

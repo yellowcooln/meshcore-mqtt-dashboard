@@ -251,7 +251,7 @@
           <button class="theme-toggle" id="theme-toggle" type="button">Light Mode</button>
           <div class="status-pill" id="status-pill">
             <span class="status-dot"></span>
-            <span id="status-text">Disconnected</span>
+            <span id="status-text">Connecting…</span>
           </div>
         </div>
       </header>
@@ -337,8 +337,6 @@
       const elements = {
         title: document.getElementById("dash-title"),
         subtitle: document.getElementById("dash-subtitle"),
-        statusPill: document.getElementById("status-pill"),
-        statusText: document.getElementById("status-text"),
         brokerHost: document.getElementById("broker-host"),
         brokerMeta: document.getElementById("broker-meta"),
         nodesOnline: document.getElementById("nodes-online"),
@@ -439,8 +437,8 @@
         (data.nodes || []).forEach((node) => {
           state.nodes.set(node.node_id, node);
         });
-        if (!selectedNodeId && state.nodes.size) {
-          selectedNodeId = state.nodes.keys().next().value;
+        if (!state.nodes.has(selectedNodeId)) {
+          selectedNodeId = state.nodes.keys().next().value || null;
         }
         liveRenderer.request("all");
         liveRenderer.flush();
@@ -481,9 +479,6 @@
       }
 
       function renderBroker() {
-        const connected = Boolean(state.broker.connected);
-        elements.statusPill.classList.toggle("connected", connected);
-        elements.statusText.textContent = connected ? "Connected" : "Disconnected";
         const host = state.broker.display_host || (state.broker.host ? `${state.broker.host}:${state.broker.port}` : "--");
         elements.brokerHost.textContent = host;
         const transport = state.broker.transport || "tcp";
@@ -677,7 +672,7 @@
         return null;
       }
 
-      async function init() {
+      function init() {
         const storedTheme = localStorage.getItem("theme");
         if (storedTheme === "light") {
           document.documentElement.setAttribute("data-theme", "light");
@@ -687,24 +682,36 @@
           elements.themeToggle.textContent = "Light Mode";
         }
 
-        const scheme = location.protocol === "https:" ? "wss" : "ws";
-        const ws = new WebSocket(`${scheme}://${location.host}/ws?page=dashboard`);
-        ws.addEventListener("message", (event) => {
-          const data = JSON.parse(event.data);
+        const isId = id => typeof id === "string" && id.length > 0;
+        const validNode = node => isId(node?.node_id) && (node.name == null || typeof node.name === "string");
+        const validStats = stats => Number.isFinite(stats?.messages_total);
+        const validValue = value => typeof value === "string" || Number.isFinite(value);
+        DashboardUI.connectStream("dashboard", data => {
           if (data.type === "snapshot") {
+            if (!Array.isArray(data.nodes) || !data.nodes.every(validNode) || !validStats(data.stats) ||
+                !DashboardUI.isRecord(data.sys_topics) || !Object.values(data.sys_topics).every(row => validValue(row?.value))) return false;
             applySnapshot(data);
           } else if (data.type === "node_update") {
+            if (!validNode(data.node) || ("stats" in data && !validStats(data.stats))) return false;
             applyNodeUpdate(data.node, data.stats);
+          } else if (data.type === "stats_update") {
+            if (!validStats(data.stats)) return false;
+            state.stats = data.stats;
+            liveRenderer.request("stats");
           } else if (data.type === "sys_update") {
+            if (!isId(data.topic) || !validValue(data.value)) return false;
             applySysUpdate(data.topic, data.value);
           } else if (data.type === "broker_status") {
             applyBrokerUpdate(data.broker);
           } else if (data.type === "node_remove") {
+            if (!isId(data.node_id)) return false;
             state.nodes.delete(data.node_id);
             if (selectedNodeId === data.node_id) {
               selectedNodeId = null;
             }
             liveRenderer.request("nodes", "nodeDetail", "stats");
+          } else {
+            return false;
           }
         });
       }
@@ -726,7 +733,7 @@
         }
       });
 
-      setInterval(() => {
+      DashboardUI.pageInterval(() => {
         liveRenderer.request("nodes", "stats", "nodeDetail");
       }, 5000);
 

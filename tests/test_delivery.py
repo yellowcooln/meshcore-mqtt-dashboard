@@ -93,7 +93,7 @@ def test_slow_viewer_cannot_hold_up_peers():
       async def send_text(self, raw):
         got.append(json.loads(raw))
     stream.publish({"type": "broker_status", "broker": {"connected": True}})
-    stream.distribute(stream.collect(lambda: {}, lambda: {}))
+    stream.distribute(stream.collect(lambda: {}))
     reader = asyncio.create_task(stream.sender(Socket(), slow))
     writer = asyncio.create_task(stream.sender(Healthy(), fast))
     try:
@@ -153,6 +153,62 @@ def test_backpressure_bounds_pending_frames_not_just_batches():
   for _ in range(3):
     for i in range(512):
       stream.publish({"type": "node_update", "node": {"node_id": str(i)}})
-    stream.distribute(stream.collect(lambda: {}, lambda: {}))
+    stream.distribute(stream.collect(lambda: {}))
   assert peer.closed
   assert stream.health()["connected_clients"] == 0
+
+
+def test_neighbors_only_send_changed_observers_and_removals(client):
+  observer, peer = "11" * 32, "22" * 32
+  msg = SimpleNamespace(topic=f"meshcore/TEST/{observer}/neighbors", retain=False,
+                        payload=json.dumps({"origin_id": observer, "origin": "Observer",
+                          "neighbors": [{"pubkey": peer, "snr": 8.5, "heard_secs_ago": 5,
+                                         "status": "responded"}]}).encode())
+  with client.websocket_connect("/ws?page=neighbors&stream=2") as ws:
+    assert ws.receive_json()["neighbors"]["links"] == []
+    dashboard.mqtt_on_message(None, None, msg)
+    first = ws.receive_json()
+    assert first["type"] == "neighbors_delta"
+    assert first["upsert"][0]["neighbors"][0]["pubkey"] == peer
+    assert first["removed"] == []
+    msg.payload = b""
+    dashboard.mqtt_on_message(None, None, msg)
+    removed = ws.receive_json()
+    assert removed["base"] == first["revision"]
+    assert removed["upsert"] == [] and removed["removed"] == [observer]
+    assert not dashboard._build_neighbors_topology()["observers"]
+
+
+def test_disconnect_while_building_snapshot_cannot_be_lost(client, monkeypatch):
+  import threading
+  from concurrent.futures import ThreadPoolExecutor
+  from live_stream import Viewer
+  monkeypatch.setitem(dashboard.broker_state, "connected", True)
+  captured, release = threading.Event(), threading.Event()
+  original = dashboard._build_neighbors_topology
+  def paused():
+    captured.set()
+    assert release.wait(3)
+    return original()
+  monkeypatch.setattr(dashboard, "_build_neighbors_topology", paused)
+  viewer = Viewer("neighbors")
+  try:
+    # Capture the snapshot before attempting the disconnect from a second thread.
+    with ThreadPoolExecutor(max_workers=2) as threads:
+      building = threads.submit(dashboard._subscribe, viewer, "neighbors")
+      assert captured.wait(1)
+      disconnect = threads.submit(dashboard.mqtt_on_disconnect, None, None)
+      try:
+        disconnect.result(timeout=0.15)
+      except TimeoutError:
+        pass
+      finally:
+        release.set()
+      snapshot = building.result(timeout=2)
+      disconnect.result(timeout=2)
+    assert snapshot["broker"]["connected"]
+    assert not dashboard.broker_state["connected"]
+    assert any(m["type"] == "broker_status" and not m["broker"]["connected"] for m in viewer.pending) or viewer.queued
+  finally:
+    release.set()
+    dashboard.delivery.remove(viewer)

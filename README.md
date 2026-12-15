@@ -30,7 +30,7 @@
 - **Dashboard:** online nodes, device roles, packet inspection, and optional broker `$SYS` telemetry.
 - **Traffic:** retained packet history, route/payload charts, top talkers, and burst activity.
 - **Neighbors:** observer topology, SNR, last-heard ages, and a filterable link table.
-- **Battery Info:** optional decoded battery telemetry from a configured channel.
+- **Battery Info:** optional decoded telemetry from a configured channel, refreshed as reports arrive.
 - Shared light/dark themes and mobile layouts, with batched live updates and stable node sorting.
 
 ## Quick start
@@ -124,7 +124,8 @@ The `./data` volume stores packet history and the latest neighbor snapshots acro
 | `/traffic` | Traffic analysis. |
 | `/neighbors` | Neighbor graph and link table. |
 | `/batteryinfo` | Battery telemetry, when enabled. |
-| `/ws` | Public live WebSocket stream. |
+| `/ws` | Public live WebSocket stream. Built-in pages reconnect automatically. |
+| `/health` | Public service readiness and worker status (200 when ready, 503 when degraded). |
 | `/snapshot`, `/stats`, `/packets`, `/neighbors/data` | HTTP data endpoints. |
 
 When `DASH_API_TOKEN` is set, HTTP data requests require an `X-Dashboard-Token` header, an `Authorization: Bearer <token>` header, or a `?token=<token>` query parameter. The token header name can be changed with `DASH_API_TOKEN_HEADER`.
