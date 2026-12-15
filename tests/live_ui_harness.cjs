@@ -83,6 +83,7 @@ const shared = fixture?.shared ?? fs.readFileSync(path.join(root, 'backend/stati
 if (mode === 'analyzer' || mode === 'surfaces') {
   document.documentElement.dataset.analyzer = fixture.html.match(/data-analyzer="([^"]*)"/)[1];
   document.documentElement.dataset.nodeBase = fixture.html.match(/data-node-base="([^"]*)"/)[1];
+  document.documentElement.dataset.packetBase = fixture.trafficHtml?.match(/data-packet-base="([^"]*)"/)[1];
 }
 vm.runInContext(shared, context);
 const html = fixture?.html ?? fs.readFileSync(path.join(root, 'backend/static/index.html'), 'utf8');
@@ -203,6 +204,19 @@ if (mode === 'burst' || mode === 'hidden') {
 } else if (mode === 'analyzer') {
   const {key, expected} = fixture;
   const label = '<img src=x onerror=fail()>';
+  const digest = '0123456789ABCDEF';
+  const packet = sandbox.DashboardUI.packetLink(digest, label);
+  const href = expected.startsWith('/') ? 'https://example.org/site/?tab=Packets&hash=0123456789abcdef&analyze=1'
+    : 'https://example.org/site/#/packets/0123456789abcdef';
+  if (expected) {
+    assert.equal(packet.href, href);
+    assert.equal(packet.rel, 'noopener noreferrer');
+    assert.equal(packet.textContent, label);
+    assert.equal(packet.target, '_blank');
+  } else assert.equal(packet, null);
+  for (const bad of [key, digest + '?', null, '00', 'a'.repeat(15), 'z'.repeat(16)]) {
+    assert.equal(sandbox.DashboardUI.packetLink(bad, label), null);
+  }
   const link = sandbox.DashboardUI.nodeLink(key.toUpperCase(), label);
   if (expected) {
     assert.equal(link.tagName, 'A');

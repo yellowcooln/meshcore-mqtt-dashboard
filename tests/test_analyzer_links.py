@@ -147,7 +147,7 @@ def test_browser_links_use_only_full_keys(client, monkeypatch, env, base):
   if env:
     monkeypatch.setenv(env, "https://example.org/site/")
   fixture = {"html": client.get("/").text, "shared": client.get("/static/live-ui.js").text,
-             "expected": base, "key": KEY, "page": "dashboard"}
+             "expected": base, "key": KEY, "page": "dashboard", "trafficHtml": client.get("/traffic").text}
   harness = Path(__file__).with_name("live_ui_harness.cjs")
   result = subprocess.run(["node", str(harness), "analyzer"], input=json.dumps(fixture),
                           text=True, capture_output=True, timeout=10)

@@ -191,16 +191,34 @@
         key.length !== 64 || !/^[0-9a-f]{64}$/i.test(key)) return null;
     if (analyzer === "Beacon" ? nodeBase !== "/beacon/node/" :
         analyzer !== "CoreScope" || !/^https?:\/\//i.test(nodeBase)) return null;
+    return analyzerLink(nodeBase + key.toLowerCase(), label, "node", analyzer);
+  }
+
+  function packetLink(hash, label) {
+    const { analyzer, packetBase } = document.documentElement.dataset;
+    if (!/^https?:\/\//i.test(packetBase || "") || typeof hash !== "string" ||
+        hash.length !== 16 || !/^[a-f0-9]+$/i.test(hash)) return null;
+    const target = hash.toLowerCase();
+    if (analyzer === "Beacon") {
+      return analyzerLink(`${packetBase}?tab=Packets&hash=${target}&analyze=1`, label, "packet", analyzer);
+    }
+    if (analyzer === "CoreScope") {
+      return analyzerLink(`${packetBase}#/packets/${target}`, label, "packet", analyzer);
+    }
+    return null;
+  }
+
+  function analyzerLink(url, label, kind, analyzer) {
     const link = document.createElement("a");
-    link.className = "node-link";
-    link.href = nodeBase + key.toLowerCase();
+    link.className = `${kind}-link`;
+    link.href = url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.title = `Open node in ${analyzer} (new tab)`;
+    link.title = `Open ${kind} in ${analyzer} (new tab)`;
     link.textContent = label;
     link.addEventListener("click", event => event.stopPropagation());
     return link;
   }
 
-  window.DashboardUI = { createRenderScheduler, connectStream, isRecord, whileActive, pageInterval, nodeLink };
+  window.DashboardUI = { createRenderScheduler, connectStream, isRecord, whileActive, pageInterval, nodeLink, packetLink };
 })();

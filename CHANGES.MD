@@ -1,15 +1,19 @@
 # Changes
 
 ## v1.4.0 - Unreleased
-- Added optional Beacon and CoreScope node links to Dashboard, Neighbors and Traffic Top Talkers. Set `BEACON_URL` or `CORESCOPE_URL` to the public site root. Beacon resolves a full public key only when opened; leaving both settings blank keeps labels as plain text.
+- Added optional Beacon and CoreScope node and packet links. Set `BEACON_URL` or `CORESCOPE_URL` to the public site root. Beacon resolves full node keys on demand. Both settings default to blank.
+- Added selectable Traffic windows, previous-period comparisons, per-type counts and paginated chart drilldowns. Reception statistics distinguish repeated uploads and multiple receivers from unique packets. Top Observers and verified advert originators are ranked separately.
+- Added a focusable Neighbors graph with pan, zoom, direction highlights, flood-scope filtering and SNR, discovery or age colors. Device details distinguish reciprocal reports from missing data.
+- Added neighbor changes, count and SNR history with independent retention (`NEIGHBOR_HISTORY_SECONDS`, default 7 days). The first upgrade uses saved reports as baselines.
+- Added app installation on HTTPS or localhost, shortcuts and an offline retry screen without caching telemetry.
 - Fixed battery reports expiring with the shorter packet history. Battery backfill now recognizes normally saved JSON and numeric packet types, and can recover gaps from retained packets.
-- Fixed stale message rates and node counts when the broker goes quiet. Traffic charts now include the current partial interval after reconnecting. Top Talkers and chart headers fit narrow phone and tablet screens.
+- Fixed stale message rates and node counts when the broker goes quiet. Traffic charts now include the current partial interval after reconnecting. Observer rankings and chart headers fit narrow phone and tablet screens.
 - Added automatic reconnection, gap detection and fresh snapshots to the dashboard pages. Battery Info refreshes after new reports without clearing the last good readings on a failed refresh.
 - Reduced live traffic by sending only the selected page's updates, grouping chart events and replacing only changed observer reports. Slow viewers reconnect independently. Existing `/ws` clients keep the original format.
 - Batched SQLite packet and traffic writes and reused a background Node.js battery decoder. Both drain on graceful shutdown. Added an offline delivery and storage benchmark.
 - Added a public `/health` endpoint for MQTT, the broadcaster, the SQLite writer and the optional decoder. Replaced deprecated FastAPI startup and shutdown hooks with a lifespan handler.
 - Updated Python from `3.15.2` to `3.15.3` and Node.js 24 LTS from `24.22.3` to `24.24.0` for runtime and security fixes. Docker builds now refresh their base images and apply Debian updates.
-- Updated FastAPI from `0.165.0` to `0.168.1`, Uvicorn from `0.55.0` to `0.57.0`, and pip from `26.3` to `26.3.1`. Battery tests use `cryptography` `51.0.1`. HTTPX2 `2.18.1` now powers Beacon lookups as well as the test client.
+- Updated FastAPI from `0.165.0` to `0.168.1`, Uvicorn from `0.55.0` to `0.57.0`, and pip from `26.3` to `26.3.1`. Runtime dependencies include `cryptography` `51.0.1` for advert verification and HTTPX2 `2.18.1` for Beacon lookups.
 - Moved scheduled dependency checks to `dev` each weekday, including the separate pip installer pin. Python stays on 3.15 patches and Node.js stays on 24 LTS until a deliberate runtime upgrade.
 
 ## v1.3.6 - 2026-11-30

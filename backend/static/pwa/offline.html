@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#09111b">
+    <title>Dashboard offline</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        color: #edf4fb;
+        background: radial-gradient(ellipse at top, #102944, #09111b 65%);
+        font: 1rem/1.55 system-ui, sans-serif;
+      }
+      main { max-width: 22rem; padding: 2rem; text-align: center; }
+      h1 { margin: .5rem 0; letter-spacing: -.04em; font-size: 1.9rem; }
+      p { color: #b3c6d9; margin: .5rem 0 1.75rem; }
+      a { display: inline-block; border-radius: 2rem; padding: .65rem 1.4rem;
+          color: #09111b; background: #72f2d5; text-decoration: none; font-weight: 650; }
+      a:focus-visible { outline: 2px solid #edf4fb; outline-offset: 4px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <svg aria-hidden="true" width="80" height="80" viewBox="0 0 80 80" fill="none" stroke-width="4" stroke-linecap="round">
+        <path stroke="#54a8ff" d="M19 11Q6 24 12 40M61 11Q74 24 68 40M18 53L40 65L62 53"/>
+        <path stroke="#72f2d5" d="M28 19Q21 26 24 35M52 19Q59 26 56 35M18 53L40 30L62 53M40 30V65"/>
+        <g stroke="#72f2d5" fill="#102944">
+          <circle cx="18" cy="53" r="4"/><circle cx="62" cy="53" r="4"/>
+          <circle cx="40" cy="65" r="4" stroke="#54a8ff"/>
+        </g>
+        <circle cx="40" cy="30" r="7" fill="#edf4fb"/>
+      </svg>
+      <h1>Dashboard offline</h1>
+      <p>We can’t reach the server. Check your connection and retry to see live data.</p>
+      <a href="">Try again</a>
+    </main>
+  </body>
+</html>

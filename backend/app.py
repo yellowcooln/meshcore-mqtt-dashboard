@@ -20,11 +20,13 @@ from typing import Any, Dict, Mapping, Optional, Set
 
 import anyio
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import paho.mqtt.client as mqtt
 
 import analyzer
+import neighbor_history
+import traffic_insights
 import packet_writer
 from live_stream import Delivery, PAGES, Viewer
 
@@ -288,8 +290,15 @@ async def lifespan(application):
     _load_traffic_events()
     _start_decoder()
     _load_batteryinfo_events()
-    _start_writer()
     async with AsyncExitStack() as stack:
+      application.state.insights = None
+      if packet_db is not None and PACKET_RETENTION_SECONDS > 0:
+        insights = traffic_insights.Index(packet_db, PACKET_DB_PATH, PACKET_RETENTION_SECONDS, _redact_sensitive_text)
+        application.state.insights = insights
+        stack.push_async_callback(asyncio.to_thread, insights.close)
+      if packet_db is not None:
+        await stack.enter_async_context(neighbor_history.maintenance(packet_db, packet_db_lock))
+      _start_writer()
       application.state.broadcast_task = asyncio.create_task(_broadcast_worker())
       stack.push_async_callback(_stop_broadcast)
       stack.push_async_callback(asyncio.to_thread, stop_mqtt)
@@ -505,6 +514,7 @@ def _render_html(
   node_base = "/beacon/node/" if provider == "Beacon" else (root + "#/nodes/" if root else "")
   rendered = template.replace("__ANALYZER__", provider)
   rendered = rendered.replace("__NODE_BASE__", html_escape(node_base, quote=True))
+  rendered = rendered.replace("__PACKET_BASE__", html_escape(root, quote=True))
   rendered = rendered.replace("__DASH_TITLE__", title)
   rendered = rendered.replace("__DASH_DESCRIPTION__", description)
   rendered = rendered.replace("__DASH_URL__", url)
@@ -512,7 +522,17 @@ def _render_html(
   rendered = rendered.replace("__DASH_EXTERNAL_LINK__", external_link)
   for key, value in (extra_replacements or {}).items():
     rendered = rendered.replace(key, value)
-  return rendered
+  app_name = html_escape(DASH_TITLE.strip() or "MQTT Observatory", quote=True)
+  pwa_head = (
+    '  <link rel="manifest" href="/manifest.webmanifest" />\n'
+    '    <meta name="theme-color" content="#09111b" />\n'
+    '    <meta name="mobile-web-app-capable" content="yes" />\n'
+    '    <meta name="apple-mobile-web-app-capable" content="yes" />\n'
+    f'    <meta name="apple-mobile-web-app-title" content="{app_name}" />\n'
+    f'    <link rel="apple-touch-icon" sizes="180x180" href="/static/pwa/apple-touch-icon.png?v={APP_VERSION}" />\n'
+    f'    <script defer src="/static/pwa/install.js?v={APP_VERSION}"></script>\n'
+  )
+  return rendered.replace("</head>", pwa_head + "  </head>", 1)
 
 
 def _render_index_html(public_url: str) -> str:
@@ -719,13 +739,7 @@ def _normalize_pubkey(value: Any) -> Optional[str]:
   if not isinstance(value, str):
     return None
   cleaned = value.strip().lower()
-  if len(cleaned) != 64:
-    return None
-  try:
-    bytes.fromhex(cleaned)
-  except ValueError:
-    return None
-  return cleaned
+  return cleaned if re.fullmatch(r"[0-9a-f]{64}", cleaned) else None
 
 
 def _neighbors_observer_from_topic(topic: str) -> Optional[str]:
@@ -2498,10 +2512,11 @@ def _ensure_neighbor_snapshots_table() -> None:
       )
       """
     )
+    neighbor_history.initialize(packet_db)
     packet_db.commit()
 
 
-def _store_neighbor_snapshot(snapshot: Dict[str, Any]) -> bool:
+def _store_neighbor_snapshot(snapshot: Dict[str, Any], *, retained: bool = False) -> bool:
   observer_id = snapshot["observer_id"]
   with state_lock:
     existing = neighbor_snapshots.get(observer_id)
@@ -2513,42 +2528,49 @@ def _store_neighbor_snapshot(snapshot: Dict[str, Any]) -> bool:
     snapshot_time = float(snapshot.get("reported_at") or snapshot.get("received_at") or 0.0)
     if existing_time > snapshot_time:
       return False
+  # MQTT ingest serializes replacements. Publish to memory only after commit;
+  # never hold state_lock while waiting for the shared connection.
+  if packet_db is not None:
+    payload_json = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"))
+    rows = neighbor_history.observations(existing, snapshot, retained=retained)
+    with packet_db_lock, packet_db:
+      packet_db.execute(
+        """
+        INSERT INTO neighbor_snapshots (observer_id, received_at, topic, payload_json)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(observer_id) DO UPDATE SET
+          received_at = excluded.received_at,
+          topic = excluded.topic,
+          payload_json = excluded.payload_json
+        """,
+        (
+          observer_id,
+          float(snapshot.get("received_at") or 0.0),
+          snapshot.get("topic") or "",
+          payload_json,
+        ),
+      )
+      neighbor_history.append(packet_db, rows)
+  with state_lock:
     neighbor_snapshots[observer_id] = snapshot
-  if packet_db is None:
-    return True
-  payload_json = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"))
-  with packet_db_lock:
-    packet_db.execute(
-      """
-      INSERT INTO neighbor_snapshots (observer_id, received_at, topic, payload_json)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(observer_id) DO UPDATE SET
-        received_at = excluded.received_at,
-        topic = excluded.topic,
-        payload_json = excluded.payload_json
-      """,
-      (
-        observer_id,
-        float(snapshot.get("received_at") or 0.0),
-        snapshot.get("topic") or "",
-        payload_json,
-      ),
-    )
-    packet_db.commit()
   return True
 
 
 def _delete_neighbor_snapshot(observer_id: str) -> bool:
   with state_lock:
-    removed = neighbor_snapshots.pop(observer_id, None) is not None
+    previous = neighbor_snapshots.get(observer_id)
+  removed = previous is not None
   if packet_db is not None:
-    with packet_db_lock:
+    rows = neighbor_history.observations(previous, None)
+    with packet_db_lock, packet_db:
       cursor = packet_db.execute(
         "DELETE FROM neighbor_snapshots WHERE observer_id = ?",
         (observer_id,),
       )
-      packet_db.commit()
+      neighbor_history.append(packet_db, rows)
       removed = removed or cursor.rowcount > 0
+  with state_lock:
+    neighbor_snapshots.pop(observer_id, None)
   return removed
 
 
@@ -2947,7 +2969,9 @@ def _ingest(msg: mqtt.MQTTMessage):
     return
 
   neighbor_snapshot = _normalize_neighbors_snapshot(topic, payload_info.get("json"), now)
-  neighbor_updated = bool(neighbor_snapshot and _store_neighbor_snapshot(neighbor_snapshot))
+  neighbor_updated = bool(neighbor_snapshot and _store_neighbor_snapshot(
+    neighbor_snapshot, retained=bool(getattr(msg, "retain", False)),
+  ))
 
   packet_event = _extract_packet_event(topic, payload_info)
   node = _update_node(topic, payload_info)
@@ -3071,7 +3095,10 @@ def health() -> JSONResponse:
   running = bool(task and not task.done())
   writer = _writer_health()
   decoder = _decoder_health()
-  ready = connected and alive and running and writer["healthy"] and decoder["healthy"]
+  index = getattr(app.state, "insights", None)
+  index_health = index.health() if index else {"enabled": False}
+  ready = (connected and alive and running and writer["healthy"] and decoder["healthy"]
+           and (not index or (index_health["running"] and not index_health["last_error"])))
   return JSONResponse(status_code=200 if ready else 503, content={
     "status": "ok" if ready else "degraded",
     "version": APP_VERSION,
@@ -3079,7 +3106,7 @@ def health() -> JSONResponse:
     "mqtt": {"connected": connected, "network_loop_alive": alive,
              "last_rx_at": last_rx_at, "callback_errors_total": callback_errors},
     "broadcaster": {"task_running": running, **delivery.health()},
-    "writer": writer, "decoder": decoder,
+    "writer": writer, "decoder": decoder, "traffic_index": index_health,
   })
 
 
@@ -3089,6 +3116,44 @@ async def api_token_middleware(request: Request, call_next):
     if not _is_api_authorized(request.headers, request.query_params):
       return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
   return await call_next(request)
+
+
+def _app_shortcuts():
+  pages = [("Dashboard", "/"), ("Traffic", "/traffic"), ("Neighbors", "/neighbors")]
+  if BATTERYINFO_ENABLED:
+    pages.append(("Battery", "/batteryinfo"))
+  return [{"name": name, "url": path} for name, path in pages]
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def manifest() -> JSONResponse:
+  name = DASH_TITLE.strip() or "MQTT Observatory"
+  return JSONResponse({
+    "id": "/", "start_url": "/", "scope": "/", "display": "standalone",
+    "name": name, "short_name": name, "description": DASH_DESCRIPTION,
+    "theme_color": "#09111b", "background_color": "#09111b",
+    "shortcuts": _app_shortcuts(),
+    "icons": [
+      {"src": f"/static/pwa/{stem}-{size}.png?v={APP_VERSION}", "sizes": f"{size}x{size}",
+       "type": "image/png", "purpose": purpose}
+      for stem, purpose in (("icon", "any"), ("maskable", "maskable"))
+      for size in (192, 512)
+    ],
+  }, media_type="application/manifest+json", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker() -> Response:
+  # Bundle the static fallback with its worker so upgrades are atomic and
+  # offline use never requires fetching or storing any dashboard responses.
+  pages = [page["url"] for page in _app_shortcuts()]
+  offline = _load_html_template(os.path.join(STATIC_DIR, "pwa", "offline.html"))
+  worker = _load_html_template(os.path.join(STATIC_DIR, "sw.js"))
+  return Response(
+    f"// Dashboard {APP_VERSION}\nconst pages = {json.dumps(pages)};\n"
+    f"const offline = {json.dumps(offline)};\n{worker}",
+    media_type="text/javascript", headers={"Cache-Control": "no-store"},
+  )
 
 
 @app.get("/")
@@ -3104,6 +3169,18 @@ async def traffic(request: Request) -> HTMLResponse:
 @app.get("/neighbors")
 async def neighbors(request: Request) -> HTMLResponse:
   return HTMLResponse(_render_neighbors_html(str(request.url)))
+
+
+@app.get("/neighbors/history")
+def neighbors_history(
+  node: Optional[str] = Query(None, pattern="^[0-9a-fA-F]{64}$"),
+  peer: Optional[str] = Query(None, pattern="^[0-9a-fA-F]{64}$"),
+  limit: int = Query(neighbor_history.MAX_EVENTS, ge=1, le=neighbor_history.MAX_EVENTS),
+) -> JSONResponse:
+  if peer and not node:
+    raise HTTPException(status_code=422, detail="A peer requires an observing node")
+  return JSONResponse(neighbor_history.history(packet_db, packet_db_lock, node, peer, limit),
+                      headers={"Cache-Control": "no-store"})
 
 
 @app.get("/neighbors/data")
@@ -3141,6 +3218,25 @@ def packets(
   node_id: Optional[str] = Query(None),
 ) -> JSONResponse:
   return JSONResponse(_fetch_packets(limit, node_id))
+
+
+@app.get("/traffic/window")
+def traffic_window(seconds: int = Query(0, ge=0, le=86400)) -> JSONResponse:
+  index = getattr(app.state, "insights", None)
+  return JSONResponse(traffic_insights.window(index, seconds, _build_bursts),
+                      headers={"Cache-Control": "no-store"})
+
+
+@app.get("/traffic/interval")
+def traffic_interval(
+  start: float = Query(..., ge=0), end: float = Query(..., ge=0),
+  limit: int = Query(50, ge=1, le=TRAFFIC_DRILLDOWN_LIMIT),
+  before: Optional[int] = Query(None, ge=1, le=9223372036854775807),
+  through: Optional[int] = Query(None, ge=0, le=9223372036854775807),
+) -> JSONResponse:
+  index = getattr(app.state, "insights", None)
+  return JSONResponse(traffic_insights.interval(index, start, end, limit, before, through),
+                      headers={"Cache-Control": "no-store"})
 
 
 @app.get("/traffic/packets")

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-analyzer="__ANALYZER__" data-node-base="__NODE_BASE__">
+<html lang="en" data-traffic-insights="true" data-analyzer="__ANALYZER__" data-node-base="__NODE_BASE__" data-packet-base="__PACKET_BASE__">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -30,6 +30,79 @@
         font-size: 0.86rem;
         line-height: 1.55;
       }
+
+      .traffic-tools {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 0.85rem;
+      }
+
+      .traffic-tools[hidden] { display: none; }
+      #window-tools { margin-bottom: 16px; }
+      #window-status { margin: 0; }
+
+      .traffic-tools button {
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        min-height: 38px;
+        padding: 7px 12px;
+        background: var(--panel);
+        color: var(--ink);
+        cursor: pointer;
+      }
+
+      .traffic-tools button[aria-pressed="true"] {
+        color: var(--accent);
+        background: var(--accent-soft);
+        border-color: var(--accent);
+        font-weight: 700;
+      }
+
+      .traffic-tools button:disabled { color: var(--muted); cursor: not-allowed; }
+      .traffic-tools button:enabled:hover { border-color: var(--accent); }
+
+      .comparison th, .comparison td {
+        padding: 6px 4px;
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
+        text-align: right;
+      }
+
+      .comparison thead th { white-space: nowrap; }
+      .comparison tbody th { overflow-wrap: break-word; }
+      #window-insights details { margin-bottom: 12px; }
+      #traffic-view[aria-busy="true"] > section, .mini-badges[hidden] { display: none; }
+      .comparison :is(td, th):first-child { text-align: left; }
+      .comparison tbody th {
+        position: static;
+        background: transparent;
+        color: var(--ink);
+        font: inherit;
+        font-size: 0.8rem;
+        text-transform: none;
+        letter-spacing: normal;
+      }
+
+      #packet-classes summary {
+        padding: 10px 0;
+        font-size: 0.85rem;
+        font-weight: 650;
+        cursor: pointer;
+        color: var(--accent);
+      }
+
+      #packet-classes summary:hover { text-decoration: underline; }
+      #efficiency { margin: 8px 0 0; line-height: 1.6; font-size: 0.83rem; }
+      #originators-list { font-size: 0.85rem; overflow-wrap: anywhere; }
+
+      #interval-details { margin-bottom: 16px; scroll-margin-top: 16px; }
+      #interval-details .traffic-tools { justify-content: space-between; }
+      #interval-details .table-wrap { max-height: 45vh; margin: 12px 0; }
+      #interval-details td { overflow-wrap: anywhere; min-width: 7rem; }
+      #interval-details td:last-child, #interval-details td:nth-child(3) { min-width: 11rem; }
+      .chart-help { margin-top: 10px; }
 
       .layout {
         display: grid;
@@ -317,6 +390,12 @@
         color: var(--muted);
       }
 
+      #originators-list .mini-top { border-top: 1px solid var(--line); padding-top: 8px; }
+      #interval-details .mini-title { margin-bottom: 0; }
+      canvas[role="slider"], button.mini-row { cursor: pointer; }
+      button.mini-row { color: var(--ink); text-align: left; }
+      button.mini-row:hover { border-color: var(--accent); }
+
       .mini-meta,
       .empty-state {
         margin-top: 6px;
@@ -345,6 +424,8 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 24px;
       }
+
+      .badge:empty { display: none; }
 
       .badge {
         display: inline-flex;
@@ -421,6 +502,8 @@
           grid-template-columns: 1fr;
         }
 
+        .metrics .card:last-child { grid-column: 1 / -1; }
+        .comparison thead th { padding-inline: 3px; letter-spacing: 0; }
         .chart-caption,
         .legend-topline,
         .legend-side {
@@ -432,11 +515,13 @@
           grid-template-columns: 1fr;
         }
       }
+      #interval-observers { font-size: 0.8rem; margin: 0.8rem 0; }
+      #interval-observers > span { min-width: 0; overflow-wrap: anywhere; }
     </style>
     <link rel="stylesheet" href="/static/dashboard.css" />
   </head>
   <body>
-    <div class="app">
+    <main class="app" id="traffic-view">
       <header>
         <div class="title-block">
           <h1 id="page-title">__DASH_TITLE__</h1>
@@ -456,6 +541,19 @@
         </div>
       </header>
 
+      <div class="traffic-tools" id="window-tools">
+        <div class="traffic-tools" role="group" aria-label="Traffic window">
+          <button type="button" data-seconds="0" aria-pressed="true">Live retention</button>
+          <button type="button" data-seconds="300" aria-pressed="false" disabled>5m</button>
+          <button type="button" data-seconds="900" aria-pressed="false" disabled>15m</button>
+          <button type="button" data-seconds="3600" aria-pressed="false" disabled>1h</button>
+          <button type="button" data-seconds="21600" aria-pressed="false" disabled>6h</button>
+          <button type="button" data-seconds="43200" aria-pressed="false" disabled>12h</button>
+          <button type="button" data-seconds="86400" aria-pressed="false" disabled>24h</button>
+        </div>
+        <span class="panel-sub" id="window-status" role="status">Live stream · loading retention…</span>
+      </div>
+
       <section class="hero-grid">
         <div class="card">
           <h3>Broker</h3>
@@ -463,12 +561,12 @@
           <div class="metric-sub" id="broker-transport">--</div>
         </div>
         <div class="card">
-          <h3>Unique Packet Rate</h3>
+          <h3 id="rate-label">Unique Packet Rate</h3>
           <div class="metric-value" id="pps-total">0.00/s</div>
           <div class="metric-sub" id="pps-window">Across the retained traffic window</div>
         </div>
         <div class="card">
-          <h3>Unique Packets</h3>
+          <h3 id="count-label">Unique Packets</h3>
           <div class="metric-value" id="packets-total">0</div>
           <div class="metric-sub" id="packets-last">No packet yet</div>
         </div>
@@ -483,27 +581,49 @@
         <div class="card">
           <h3>Flood</h3>
           <div class="metric-value" id="route-flood">0.00/s</div>
-          <div class="metric-sub" id="route-flood-meta">0 packets in retention</div>
+          <div class="metric-sub" id="route-flood-meta">0 packets in window</div>
         </div>
         <div class="card">
           <h3>Direct</h3>
           <div class="metric-value" id="route-direct">0.00/s</div>
-          <div class="metric-sub" id="route-direct-meta">0 packets in retention</div>
+          <div class="metric-sub" id="route-direct-meta">0 packets in window</div>
         </div>
         <div class="card">
           <h3>Trace</h3>
           <div class="metric-value" id="payload-trace">0.00/s</div>
-          <div class="metric-sub" id="payload-trace-meta">0 packets in retention</div>
+          <div class="metric-sub" id="payload-trace-meta">0 packets in window</div>
         </div>
         <div class="card">
           <h3>Advert</h3>
           <div class="metric-value" id="payload-advert">0.00/s</div>
-          <div class="metric-sub" id="payload-advert-meta">0 packets in retention</div>
+          <div class="metric-sub" id="payload-advert-meta">0 packets in window</div>
         </div>
         <div class="card">
           <h3>Message</h3>
           <div class="metric-value" id="payload-message">0.00/s</div>
-          <div class="metric-sub" id="payload-message-meta">0 packets in retention</div>
+          <div class="metric-sub" id="payload-message-meta">0 packets in window</div>
+        </div>
+      </section>
+
+      <section id="interval-details" class="panel" aria-labelledby="interval-heading" hidden>
+        <div class="traffic-tools">
+          <h2 class="mini-title" id="interval-heading" tabindex="-1">Interval details</h2>
+          <button type="button" id="interval-close">Close</button>
+        </div>
+        <p class="panel-sub" id="interval-summary"></p>
+        <p class="panel-sub" id="interval-mix"></p>
+        <div class="traffic-tools" id="interval-observers"></div>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Observations, newest first">
+          <table>
+            <thead>
+              <tr><th>Local time</th><th>Packet hash</th><th>Observer</th><th>Direction</th><th>Type</th><th>Route</th><th>Originator</th></tr>
+            </thead>
+            <tbody id="interval-packets"></tbody>
+          </table>
+        </div>
+        <div class="traffic-tools">
+          <span class="mini-value" id="interval-status" role="status"></span>
+          <button type="button" id="interval-more" hidden>Load older observations</button>
         </div>
       </section>
 
@@ -513,13 +633,13 @@
             <div class="panel-head">
               <div>
                 <h2>Route Mix Timeline</h2>
-                <div class="panel-sub">Flood vs direct share across the full packet-retention window.</div>
+                <div class="panel-sub">Flood, direct and other routes as a share of unique packets.</div>
               </div>
               <div class="panel-head-meta">
                 <div class="signal-chip">
-                  <span class="signal-label">Lead Now</span>
+                  <span class="signal-label">Window Lead</span>
                   <strong class="signal-value" id="route-lead">--</strong>
-                  <span class="signal-detail" id="route-lead-detail">No data in retention</span>
+                  <span class="signal-detail" id="route-lead-detail">No data in window</span>
                 </div>
                 <div class="signal-chip">
                   <span class="signal-label">Peak Bin</span>
@@ -530,17 +650,18 @@
             </div>
             <div class="chart-wrap">
               <div class="chart-stage">
-                <canvas id="route-chart"></canvas>
+                <canvas id="route-chart" aria-label="Route mix timeline" aria-describedby="route-help"></canvas>
                 <div class="chart-tooltip" id="route-tooltip" aria-hidden="true"></div>
               </div>
               <div class="chart-axis">
                 <span>Older</span>
-                <span>Now</span>
+                <span>Newest</span>
               </div>
               <div class="chart-caption">
                 <span id="route-window-meta">0 buckets</span>
                 <span id="route-history-detail">No retained traffic yet</span>
               </div>
+              <div class="panel-sub chart-help" id="route-help" hidden>Tap a bin, or use arrow keys and Enter to inspect observations.</div>
             </div>
           </div>
 
@@ -548,13 +669,13 @@
             <div class="panel-head">
               <div>
                 <h2>Payload Mix Timeline</h2>
-                <div class="panel-sub">Trace, advert, message, and other packet-type share across retained traffic.</div>
+                <div class="panel-sub">Trace, advert, message and other types as a share of unique packets.</div>
               </div>
               <div class="panel-head-meta">
                 <div class="signal-chip">
-                  <span class="signal-label">Lead Now</span>
+                  <span class="signal-label">Window Lead</span>
                   <strong class="signal-value" id="payload-lead">--</strong>
-                  <span class="signal-detail" id="payload-lead-detail">No data in retention</span>
+                  <span class="signal-detail" id="payload-lead-detail">No data in window</span>
                 </div>
                 <div class="signal-chip">
                   <span class="signal-label">Peak Bin</span>
@@ -565,17 +686,18 @@
             </div>
             <div class="chart-wrap">
               <div class="chart-stage">
-                <canvas id="payload-chart"></canvas>
+                <canvas id="payload-chart" aria-label="Payload mix timeline" aria-describedby="payload-help"></canvas>
                 <div class="chart-tooltip" id="payload-tooltip" aria-hidden="true"></div>
               </div>
               <div class="chart-axis">
                 <span>Older</span>
-                <span>Now</span>
+                <span>Newest</span>
               </div>
               <div class="chart-caption">
                 <span id="payload-window-meta">0 buckets</span>
                 <span id="payload-history-detail">No retained traffic yet</span>
               </div>
+              <div class="panel-sub chart-help" id="payload-help" hidden>Tap a bin, or use arrow keys and Enter to inspect observations.</div>
             </div>
           </div>
 
@@ -583,8 +705,8 @@
             <div class="panel">
               <div class="panel-head">
                 <div>
-                  <h2>Top Talkers</h2>
-                  <div class="panel-sub">Nodes generating the most retained unique traffic.</div>
+                  <h2>Top Observers</h2>
+                  <div class="panel-sub" id="observer-basis">Uplinks reporting unique packets.</div>
                 </div>
               </div>
               <div class="mini-list" id="talkers-list"></div>
@@ -603,11 +725,29 @@
         </div>
 
         <div class="stack">
+          <section class="panel" id="window-insights" hidden>
+            <h2>Window Comparison</h2>
+            <p class="panel-sub" id="comparison-note"></p>
+            <table class="comparison" aria-label="Traffic and unique route counts">
+              <thead><tr><th>Metric</th><th>Now</th><th>Prior</th><th>Change</th></tr></thead>
+              <tbody id="window-comparison"></tbody>
+            </table>
+            <details id="packet-classes">
+              <summary>Packet classes by unique count</summary>
+              <table class="comparison" aria-label="Detailed packet classes">
+                <thead><tr><th>Class</th><th>Now</th><th>Prior</th><th>Change</th></tr></thead>
+                <tbody id="class-counts"></tbody>
+              </table>
+            </details>
+            <h2>Observation Efficiency</h2>
+            <p id="efficiency"></p>
+          </section>
+
           <div class="panel">
             <div class="panel-head">
               <div>
                 <h2>Route Mix</h2>
-                <div class="panel-sub">Retention-backed share.</div>
+                <div class="panel-sub">Share of unique packets.</div>
               </div>
             </div>
             <div class="legend" id="route-legend"></div>
@@ -617,11 +757,17 @@
             <div class="panel-head">
               <div>
                 <h2>Payload Mix</h2>
-                <div class="panel-sub">Retention-backed share.</div>
+                <div class="panel-sub">Share of unique packets.</div>
               </div>
             </div>
             <div class="legend" id="payload-legend"></div>
           </div>
+
+          <section class="panel" id="originators" hidden>
+            <h2>Top Originators</h2>
+            <p class="panel-sub" id="originator-coverage"></p>
+            <div class="mini-list" id="originators-list"></div>
+          </section>
 
           <div class="panel">
             <div class="panel-head">
@@ -634,7 +780,8 @@
               <strong>Source:</strong> only MQTT topics ending in <span class="mono">/packets</span>.<br />
               <strong>Route classes:</strong> <span class="mono">F</span> = flood, <span class="mono">D</span> = direct.<br />
               <strong>Payload classes:</strong> <span class="mono">4</span> = advert, <span class="mono">8/9</span> = trace, <span class="mono">2/5</span> = message.<br />
-              <strong>Dedupe:</strong> repeated copies of the same packet collapse by packet hash or raw payload so flood repeats do not inflate the rate.
+              <strong>Live:</strong> counts distinct uploaded packet variants, including different paths.<br />
+              <strong>Time windows:</strong> group copies by packet type and mesh hash or frame payload. Each chart counts the first sighting in the window. Interval rows include all uploads.
             </div>
           </div>
         </div>
@@ -644,7 +791,7 @@
         Streaming MQTT packet telemetry in real time. This traffic page stays public like the main dashboard while protected API endpoints remain token-gated.
         <a class="footer-link" href="https://github.com/yellowcooln/meshcore-mqtt-dashboard" target="_blank" rel="noopener">GitHub</a>
       </p>
-    </div>
+    </main>
 
     <script src="/static/live-ui.js"></script>
     <script>
@@ -722,6 +869,149 @@
         burstsList: document.getElementById("bursts-list"),
         themeToggle: document.getElementById("theme-toggle"),
       };
+
+      // Keep receiving the full stream in state.traffic even while inspecting a snapshot.
+      const byId = id => document.getElementById(id);
+      const windowButtons = document.documentElement.dataset.trafficInsights === "true"
+        ? Array.from(document.querySelectorAll("[data-seconds]")) : [];
+      const view = { seconds: 0, snapshot: null, request: null, enabled: null };
+
+      function displayedTraffic() {
+        return view.seconds ? view.snapshot?.traffic : state.traffic;
+      }
+
+      function updateWindowControls(retention) {
+        for (const button of windowButtons) {
+          const seconds = Number(button.dataset.seconds);
+          button.disabled = seconds > retention;
+          button.setAttribute("aria-pressed", String(seconds === view.seconds));
+        }
+        windowButtons[0].textContent = retention ? `Live · ${formatDuration(retention)}` : "Live";
+      }
+
+      function selectWindow(seconds) {
+        if (view.seconds === seconds) return;
+        closeInterval();
+        view.seconds = seconds;
+        view.snapshot = null;
+        renderSummary();
+        byId("traffic-view").setAttribute("aria-busy", String(seconds !== 0));
+        byId("window-status").textContent = seconds ? `Loading ${formatDuration(seconds)} snapshot…` : "Live stream";
+        for (const button of windowButtons) {
+          button.setAttribute("aria-pressed", String(Number(button.dataset.seconds) === seconds));
+        }
+        for (const kind of ["route", "payload"]) {
+          chartState[kind].activeBucket = null;
+          hideTooltip(elements[kind + "Tooltip"]);
+        }
+        if (!seconds) {
+          renderScheduler.request("traffic", "charts");
+          renderScheduler.flush();
+        }
+        refreshWindow();
+      }
+
+      async function refreshWindow() {
+        view.request?.abort();
+        const controller = new AbortController();
+        view.request = controller;
+        const status = byId("window-status");
+        try {
+          const response = await fetch(`/traffic/window?seconds=${view.seconds}`, {
+            signal: controller.signal, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+          });
+          if (!response.ok) throw new Error();
+          const data = await response.json();
+          if (controller.signal.aborted) return;
+          if (data.enabled === false) {
+            closeInterval();
+            view.enabled = false;
+            view.seconds = 0;
+            view.snapshot = null;
+            updateWindowControls(0);
+            status.textContent = "Live stream only · packet retention disabled";
+          } else {
+            view.enabled = true;
+            updateWindowControls(data.retention_seconds);
+            if (view.seconds > data.retention_seconds) return selectWindow(0);
+            if (data.indexing && !data.current) {
+              status.textContent = "Indexing retained packets…";
+              return;
+            }
+            if (!data.current || !validTraffic(data.traffic) || !Array.isArray(data.traffic.history) ||
+                !Number.isFinite(data.end) || !(data.start < data.end)) throw new Error();
+            view.snapshot = { ...data, traffic: normalizeTraffic(data.traffic) };
+            const mode = view.seconds ? "Snapshot" : "Live charts · insights snapshot";
+            const coverage = data.indexing ? " · indexing" : data.complete === false ? " · partial coverage" : "";
+            status.textContent = `${mode} at ${formatClock(data.end)} · refreshes every 15s${coverage}`;
+          }
+          renderSummary();
+          byId("traffic-view").setAttribute("aria-busy", "false");
+          renderScheduler.request("traffic", "charts");
+          renderScheduler.flush();
+        } catch {
+          if (controller.signal.aborted) return;
+          const last = view.snapshot ? `Last snapshot at ${formatClock(view.snapshot.end)}` : "Snapshot unavailable";
+          status.textContent = `${view.seconds ? "" : "Live stream · "}${last} · retrying in 15s`;
+        } finally {
+          if (view.request === controller) view.request = null;
+        }
+      }
+
+      function textElement(tag, text) {
+        const element = document.createElement(tag);
+        element.textContent = text;
+        return element;
+      }
+
+      function comparisonRow(label, count, prior) {
+        const row = document.createElement("tr");
+        const heading = textElement("th", label);
+        heading.scope = "row";
+        const change = count - prior;
+        row.append(heading, textElement("td", formatNumber(count)),
+          textElement("td", prior == null ? "—" : formatNumber(prior)),
+          textElement("td", prior == null ? "—" : `${change > 0 ? "+" : ""}${formatNumber(change)}`));
+        return row;
+      }
+
+      function renderSummary() {
+        byId("window-insights").hidden = !view.snapshot;
+        byId("originators").hidden = !view.snapshot;
+        if (!view.snapshot) return;
+        const { current, previous, start, end } = view.snapshot;
+        const period = formatDuration(end - start);
+        const comparison = previous ? `Compared with the previous ${period}.` : `Previous ${period} unavailable.`;
+        byId("comparison-note").textContent = `${formatClock(start)} to ${formatClock(end)} · ${comparison}`;
+        byId("window-comparison").replaceChildren(
+          comparisonRow("Observations", current.observations, previous?.observations),
+          comparisonRow("Unique packets", current.unique, previous?.unique),
+          comparisonRow("Active observers", current.observers, previous?.observers),
+          ...ROUTE_KEYS.map(key => comparisonRow(ROUTE_META[key].label, current.route_counts[key], previous?.route_counts[key]))
+        );
+        const types = new Set([...Object.keys(current.types), ...Object.keys(previous?.types || {})]);
+        byId("class-counts").replaceChildren(...Array.from(types, label => comparisonRow(label,
+          Object.hasOwn(current.types, label) ? current.types[label] : 0,
+          previous && (Object.hasOwn(previous.types, label) ? previous.types[label] : 0))));
+        if (!types.size) byId("class-counts").append(comparisonRow("No packets", 0, previous && 0));
+        byId("efficiency").textContent = `${formatNumber(current.repeated)} repeated observations · ` +
+          `${formatNumber(current.avg_observations)} observations per unique packet · ` +
+          `${formatNumber(current.multi_observer)} multi-observer packets (${formatNumber(current.multi_percent)}%). ` +
+          `Directions: ${formatNumber(current.rx)} RX · ${formatNumber(current.tx)} TX · ${formatNumber(current.unknown)} unknown.`;
+        byId("originator-coverage").textContent = `${formatNumber(current.attributed)} of ${formatNumber(current.unique)} unique packets attributed by signed adverts. Uplinks are not assumed to be senders.`;
+        const list = byId("originators-list");
+        list.replaceChildren();
+        for (const source of current.top_originators) {
+          if (!source.node_id) continue;
+          const row = document.createElement("div");
+          row.className = "mini-top";
+          const label = source.name || source.node_id;
+          row.append(window.DashboardUI.nodeLink(source.node_id, label) || textElement("span", label),
+            textElement("strong", formatNumber(source.packets)));
+          list.append(row);
+        }
+        if (!list.firstChild) list.textContent = "No known originators in this window.";
+      }
 
       const chartState = {
         route: { points: [], bucketSeconds: 1, keys: ROUTE_KEYS, meta: ROUTE_META, countKey: "route_counts" },
@@ -826,10 +1116,11 @@
 
       function formatTimeRange(ts, bucketSeconds) {
         const start = new Date(ts * 1000);
-        const end = new Date((ts + Math.max(1, bucketSeconds) - 1) * 1000);
+        const end = new Date((ts + bucketSeconds) * 1000);
         const sameDay = start.toDateString() === end.toDateString();
-        const startTime = start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-        const endTime = end.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        const options = { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" };
+        const startTime = start.toLocaleTimeString([], options);
+        const endTime = end.toLocaleTimeString([], options);
         if (sameDay) {
           return `${start.toLocaleDateString()} · ${startTime} - ${endTime}`;
         }
@@ -857,14 +1148,6 @@
           return `${parts[parts.length - 2]}/${last}`;
         }
         return last;
-      }
-
-      function escapeHtml(value) {
-        return String(value ?? "")
-          .replaceAll("&", "&amp;")
-          .replaceAll("<", "&lt;")
-          .replaceAll(">", "&gt;")
-          .replaceAll('"', "&quot;");
       }
 
       function totalForKeys(keys, counts) {
@@ -905,7 +1188,9 @@
       function applySnapshot(data) {
         state.broker = data.broker || {};
         state.traffic = normalizeTraffic(data.traffic);
-        renderScheduler.request("broker", "traffic", "charts");
+        renderScheduler.request("broker");
+        if (!view.seconds) renderScheduler.request("traffic", "charts");
+        if (windowButtons.length) refreshWindow();
         renderScheduler.flush();
       }
 
@@ -950,7 +1235,7 @@
           .sort((a, b) => a.ts - b.ts)
           .slice(-(Math.ceil(next.history_seconds / width) + 1));
         state.traffic = next;
-        renderScheduler.request("traffic", "charts");
+        if (!view.seconds) renderScheduler.request("traffic", "charts");
       }
 
       function applyBrokerUpdate(broker) {
@@ -966,21 +1251,24 @@
       }
 
       function renderMetrics() {
-        const traffic = state.traffic;
+        const traffic = displayedTraffic();
+        byId("count-label").textContent = view.seconds ? "Unique Packets" : "Live Path Variants";
+        byId("rate-label").textContent = view.seconds ? "Unique Packet Rate" : "Live Variant Rate";
         elements.ppsTotal.textContent = formatRate(traffic.packets_per_second);
-        elements.ppsWindow.textContent = `${formatDuration(traffic.window_seconds)} retention window`;
-        elements.packetsTotal.textContent = formatNumber(traffic.unique_packets_total);
+        elements.ppsWindow.textContent = `${formatDuration(traffic.window_seconds)} ${view.seconds ? "snapshot" : "live window"}`;
+        elements.packetsTotal.textContent = formatNumber(view.seconds || !view.enabled
+          ? traffic.unique_packets_total : totalForKeys(ROUTE_KEYS, traffic.route_counts));
         elements.packetsLast.textContent = traffic.last_packet_at ? `Last unique packet ${formatAge(traffic.last_packet_at)}` : "No packet yet";
         elements.routeFlood.textContent = formatRate(traffic.route_rates.flood);
-        elements.routeFloodMeta.textContent = `${formatNumber(traffic.route_counts.flood)} packets in retention`;
+        elements.routeFloodMeta.textContent = `${formatNumber(traffic.route_counts.flood)} packets in window`;
         elements.routeDirect.textContent = formatRate(traffic.route_rates.direct);
-        elements.routeDirectMeta.textContent = `${formatNumber(traffic.route_counts.direct)} packets in retention`;
+        elements.routeDirectMeta.textContent = `${formatNumber(traffic.route_counts.direct)} packets in window`;
         elements.payloadTrace.textContent = formatRate(traffic.payload_rates.trace);
-        elements.payloadTraceMeta.textContent = `${formatNumber(traffic.payload_counts.trace)} packets in retention`;
+        elements.payloadTraceMeta.textContent = `${formatNumber(traffic.payload_counts.trace)} packets in window`;
         elements.payloadAdvert.textContent = formatRate(traffic.payload_rates.advert);
-        elements.payloadAdvertMeta.textContent = `${formatNumber(traffic.payload_counts.advert)} packets in retention`;
+        elements.payloadAdvertMeta.textContent = `${formatNumber(traffic.payload_counts.advert)} packets in window`;
         elements.payloadMessage.textContent = formatRate(traffic.payload_rates.message);
-        elements.payloadMessageMeta.textContent = `${formatNumber(traffic.payload_counts.message)} packets in retention`;
+        elements.payloadMessageMeta.textContent = `${formatNumber(traffic.payload_counts.message)} packets in window`;
         elements.lastPacketClock.textContent = formatClock(traffic.last_packet_at);
         elements.lastPacketAge.textContent = formatAge(traffic.last_packet_at);
         const historyLabel = `${formatDuration(traffic.history_seconds)} window · ${formatDuration(traffic.bucket_seconds)} bins`;
@@ -1013,33 +1301,34 @@
       }
 
       function renderInsights() {
-        const routeLead = getDominantKey(ROUTE_KEYS, state.traffic.route_counts);
-        const payloadLead = getDominantKey(PAYLOAD_KEYS, state.traffic.payload_counts);
-        const peakBucket = getPeakBucket(state.traffic.history);
+        const traffic = displayedTraffic();
+        const routeLead = getDominantKey(ROUTE_KEYS, traffic.route_counts);
+        const payloadLead = getDominantKey(PAYLOAD_KEYS, traffic.payload_counts);
+        const peakBucket = getPeakBucket(traffic.history);
 
         if (routeLead.total) {
           elements.routeLead.textContent = ROUTE_META[routeLead.key].label;
-          elements.routeLeadDetail.textContent = `${formatPercent(routeLead.value, routeLead.total)} of ${formatNumber(routeLead.total)} retained packets`;
+          elements.routeLeadDetail.textContent = `${formatPercent(routeLead.value, routeLead.total)} of ${formatNumber(routeLead.total)} unique packets`;
         } else {
           elements.routeLead.textContent = "--";
-          elements.routeLeadDetail.textContent = "No data in retention";
+          elements.routeLeadDetail.textContent = "No data in window";
         }
 
         if (payloadLead.total) {
           elements.payloadLead.textContent = PAYLOAD_META[payloadLead.key].label;
-          elements.payloadLeadDetail.textContent = `${formatPercent(payloadLead.value, payloadLead.total)} of ${formatNumber(payloadLead.total)} retained packets`;
+          elements.payloadLeadDetail.textContent = `${formatPercent(payloadLead.value, payloadLead.total)} of ${formatNumber(payloadLead.total)} unique packets`;
         } else {
           elements.payloadLead.textContent = "--";
-          elements.payloadLeadDetail.textContent = "No data in retention";
+          elements.payloadLeadDetail.textContent = "No data in window";
         }
 
-        if (peakBucket) {
+        if (peakBucket?.total) {
           const peakRoute = getDominantKey(ROUTE_KEYS, peakBucket.route_counts || {});
           const peakPayload = getDominantKey(PAYLOAD_KEYS, peakBucket.payload_counts || {});
           elements.routePeak.textContent = `${formatNumber(peakBucket.total)} packets`;
-          elements.routePeakDetail.textContent = `${ROUTE_META[peakRoute.key].label} led ${formatTimeRange(peakBucket.ts, state.traffic.bucket_seconds)}`;
+          elements.routePeakDetail.textContent = `${ROUTE_META[peakRoute.key].label} led ${formatTimeRange(peakBucket.ts, traffic.bucket_seconds)}`;
           elements.payloadPeak.textContent = `${formatNumber(peakBucket.total)} packets`;
-          elements.payloadPeakDetail.textContent = `${PAYLOAD_META[peakPayload.key].label} led ${formatTimeRange(peakBucket.ts, state.traffic.bucket_seconds)}`;
+          elements.payloadPeakDetail.textContent = `${PAYLOAD_META[peakPayload.key].label} led ${formatTimeRange(peakBucket.ts, traffic.bucket_seconds)}`;
         } else {
           elements.routePeak.textContent = "--";
           elements.routePeakDetail.textContent = "No retained traffic yet";
@@ -1047,10 +1336,10 @@
           elements.payloadPeakDetail.textContent = "No retained traffic yet";
         }
 
-        if (state.traffic.history.length) {
-          const latest = state.traffic.history[state.traffic.history.length - 1];
-          elements.routeHistoryDetail.innerHTML = `<strong>${formatNumber(latest.total)}</strong> packets in the newest retained bin`;
-          elements.payloadHistoryDetail.innerHTML = `<strong>${formatNumber(latest.total)}</strong> packets in the newest retained bin`;
+        if (traffic.history.length) {
+          const latest = traffic.history[traffic.history.length - 1];
+          elements.routeHistoryDetail.innerHTML = `<strong>${formatNumber(latest.total)}</strong> packets in the newest bin`;
+          elements.payloadHistoryDetail.innerHTML = `<strong>${formatNumber(latest.total)}</strong> packets in the newest bin`;
         } else {
           elements.routeHistoryDetail.textContent = "No retained traffic yet";
           elements.payloadHistoryDetail.textContent = "No retained traffic yet";
@@ -1061,10 +1350,13 @@
       const talkerRows = new Map();
       function renderTalkers() {
         const list = elements.talkersList;
-        const talkers = state.traffic.top_talkers || [];
+        const talkers = view.snapshot?.traffic.top_talkers || state.traffic.top_talkers;
+        byId("observer-basis").textContent = view.snapshot
+          ? `Uplink observations at ${formatClock(view.snapshot.end)}. Ranked by reports, not packets sent.`
+          : "Uplinks reporting unique packets.";
         if (!talkers.length) {
           talkerRows.clear();
-          list.innerHTML = '<div class="empty-state">No retained talkers yet.</div>';
+          list.innerHTML = '<div class="empty-state">No observations in this window.</div>';
           return;
         }
         if (!talkerRows.size) list.replaceChildren();
@@ -1074,7 +1366,7 @@
           const key = talker.node_id || talker.topic || "unknown";
           const shortTopic = compactTopic(talker.topic);
           const label = talker.name || talker.node_id || shortTopic || "Unknown";
-          const detail = talker.name && talker.node_id ? talker.node_id : (shortTopic || "No topic");
+          const detail = talker.name && talker.node_id ? talker.node_id : shortTopic;
           active.add(key);
           let cached = talkerRows.get(key);
           if (!cached) {
@@ -1095,15 +1387,17 @@
             fields.forEach(field => field.className = "badge");
             badges.append(...fields);
             row.append(top, meta, badges);
-            cached = { row, title, value, meta, fields };
+            cached = { row, title, value, meta, badges, fields };
             talkerRows.set(key, cached);
           }
           if (cached.title.textContent !== label) cached.title.textContent = label;
-          cached.value.textContent = `${formatNumber(talker.packets)} packets`;
+          cached.value.textContent = `${formatNumber(talker.packets)} ${view.snapshot ? "observations" : "packets"}`;
           cached.meta.textContent = detail;
-          cached.fields[0].textContent = talker.route_lead || "other";
-          cached.fields[1].textContent = talker.payload_lead || "other";
-          cached.fields[2].textContent = `${Number(talker.share || 0).toFixed(1)}%`;
+          cached.meta.hidden = !detail;
+          cached.fields[0].textContent = talker.route_lead || "";
+          cached.fields[1].textContent = talker.payload_lead || "";
+          cached.fields[2].textContent = Number.isFinite(talker.share) ? `${talker.share.toFixed(1)}%` : "";
+          cached.badges.hidden = !cached.fields.some(field => field.textContent);
           if (cached.row !== cursor) list.insertBefore(cached.row, cursor);
           cursor = cached.row.nextSibling;
         }
@@ -1115,27 +1409,166 @@
       }
 
       function renderBursts() {
-        const bursts = state.traffic.bursts || [];
+        const list = elements.burstsList;
+        const bursts = displayedTraffic().bursts;
         if (!bursts.length) {
-          elements.burstsList.innerHTML = '<div class="empty-state">No retained bursts yet.</div>';
+          list.replaceChildren(textElement("div", "No bursts in this window."));
           return;
         }
-        elements.burstsList.innerHTML = bursts
-          .map((burst) => {
-            return `
-              <div class="mini-row">
-                <div class="mini-top">
-                  <span class="mini-title">${escapeHtml(formatTimeRange(burst.ts, burst.bucket_seconds))}</span>
-                  <span class="mini-value">${formatNumber(burst.total)} packets</span>
-                </div>
-                <div class="mini-badges">
-                  <span class="badge">${escapeHtml(burst.route_lead)} ${Number(burst.route_lead_share || 0).toFixed(0)}%</span>
-                  <span class="badge">${escapeHtml(burst.payload_lead)} ${Number(burst.payload_lead_share || 0).toFixed(0)}%</span>
-                </div>
-              </div>
-            `;
-          })
-          .join("");
+        // Keep the focused button across live repaints, even when ranks change.
+        const buttons = new Map(Array.from(list.children, row => [row.dataset.ts, row]));
+        let cursor = list.firstChild;
+        for (const burst of bursts) {
+          const key = String(burst.ts);
+          let row = buttons.get(key);
+          if (!row) {
+            row = document.createElement("button");
+            row.type = "button";
+            row.dataset.ts = key;
+            row.className = "mini-row";
+            row.setAttribute("aria-controls", "interval-details");
+            row.addEventListener("click", () => openInterval(row.bucket, row));
+          }
+          row.bucket = burst;
+          row.disabled = !view.snapshot;
+          const title = textElement("span", formatTimeRange(burst.ts, burst.bucket_seconds));
+          title.className = "mini-title";
+          const meta = textElement("div", `${formatNumber(burst.total)} packets · ` +
+            `${burst.route_lead} ${Math.round(burst.route_lead_share)}% · ${burst.payload_lead} ${Math.round(burst.payload_lead_share)}%`);
+          meta.className = "mini-meta";
+          row.replaceChildren(title, meta);
+          if (row !== cursor) list.insertBefore(row, cursor);
+          cursor = row.nextSibling;
+          buttons.delete(key);
+        }
+        for (const row of buttons.values()) row.remove();
+      }
+
+      let interval = null;
+
+      function closeInterval(restoreFocus = false) {
+        interval?.request?.abort();
+        byId("interval-details").hidden = true;
+        byId("interval-packets").replaceChildren();
+        if (restoreFocus) interval?.trigger.focus();
+        interval = null;
+      }
+
+      function openInterval(bucket, trigger) {
+        if (!view.snapshot || !bucket) return;
+        // Aligned first and last bins can extend outside the selected snapshot.
+        const start = Math.max(bucket.ts, view.seconds ? view.snapshot.start : 0);
+        const end = Math.min(bucket.ts + bucket.bucket_seconds, start + 3600,
+          view.seconds ? view.snapshot.end : Infinity);
+        if (!(end > start)) return;
+        closeInterval();
+        interval = { start, end, trigger, before: null, request: null };
+        byId("interval-details").hidden = false;
+        byId("interval-summary").textContent = "";
+        byId("interval-mix").textContent = "";
+        byId("interval-observers").replaceChildren();
+        const heading = byId("interval-heading");
+        heading.textContent = `Interval · ${formatTimeRange(start, end - start)}`;
+        heading.focus();
+        byId("interval-details").scrollIntoView({ block: "start" });
+        loadObservations();
+      }
+
+      function observationRow(packet) {
+        const row = document.createElement("tr");
+        const time = new Date(packet.ts * 1000);
+        const observer = packet.name || packet.node_id || "Unknown";
+        const cells = [
+          time.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3 }),
+          (packet.hash && window.DashboardUI.packetLink?.(packet.hash, packet.hash)) || packet.hash || "—",
+          window.DashboardUI.nodeLink(packet.node_id, observer) || observer,
+          packet.direction.toUpperCase(), packet.type, packet.route,
+          window.DashboardUI.nodeLink(packet.originator, packet.originator) || packet.originator || "Unknown",
+        ];
+        for (const value of cells) {
+          const cell = document.createElement("td");
+          if (typeof value === "string") cell.textContent = value;
+          else cell.append(value);
+          row.append(cell);
+        }
+        return row;
+      }
+
+      async function loadObservations() {
+        if (!interval || interval.request) return;
+        const { start, end, before } = interval;
+        const controller = new AbortController();
+        interval.request = controller;
+        const rows = byId("interval-packets");
+        const more = byId("interval-more");
+        const status = byId("interval-status");
+        more.hidden = before == null;
+        more.disabled = true;
+        status.textContent = "Loading observations…";
+        try {
+          const query = new URLSearchParams({ start, end, limit: 50 });
+          if (before != null) {
+            query.set("before", before);
+            query.set("through", interval.through);
+          }
+          const response = await fetch(`/traffic/interval?${query}`, {
+            signal: controller.signal, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+          });
+          if (controller.signal.aborted) return;
+          if (response.status === 410) {
+            more.hidden = true;
+            status.textContent = "Snapshot expired. Reopen the interval for current data.";
+            return;
+          }
+          if (!response.ok) throw new Error();
+          const data = await response.json();
+          if (controller.signal.aborted) return;
+          if (!data.enabled) {
+            status.textContent = "Packet retention disabled.";
+            more.hidden = true;
+            return;
+          }
+          const summary = data.current;
+          const page = data.packets.map(observationRow);
+          byId("interval-summary").textContent = `Full interval: ${formatNumber(summary.observations)} observations · ` +
+            `${formatNumber(summary.unique)} unique packets · ${formatNumber(summary.repeated)} repeated · ` +
+            `${formatNumber(summary.observers)} active observers. End time excluded.`;
+          // Freeze the partial live bin at its actual first response boundary.
+          interval.start = data.start;
+          interval.end = data.end;
+          const classes = Object.entries(summary.types).map(([kind, n]) => `${kind} ${formatNumber(n)}`);
+          byId("interval-mix").textContent = [
+            `${formatNumber(summary.rx)} RX`, `${formatNumber(summary.tx)} TX`,
+            `${formatNumber(summary.unknown)} unknown`, ...classes,
+          ].join(" · ");
+          const leaders = byId("interval-observers");
+          leaders.replaceChildren();
+          if (summary.top_observers.length) leaders.append(textElement("strong", "Top observers"));
+          for (const item of summary.top_observers) {
+            const label = item.name || item.node_id;
+            const entry = document.createElement("span");
+            entry.append(window.DashboardUI.nodeLink(item.node_id, label) || textElement("span", label),
+              textElement("strong", ` · ${formatNumber(item.packets)}`));
+            leaders.append(entry);
+          }
+          rows.append(...page);
+          interval.before = data.next_before;
+          interval.through = data.through;
+          more.hidden = !Number.isSafeInteger(interval.before);
+          more.textContent = "Load older observations";
+          status.textContent = rows.children.length
+            ? `Showing ${formatNumber(rows.children.length)} observations, newest first.` : "No observations in this interval.";
+        } catch {
+          if (controller.signal.aborted) return;
+          status.textContent = "Could not load observations.";
+          more.hidden = false;
+          more.textContent = "Retry";
+        } finally {
+          if (!controller.signal.aborted) {
+            interval.request = null;
+            more.disabled = false;
+          }
+        }
       }
 
       function buildTooltipHtml(bucket, keys, meta, countKey, bucketSeconds) {
@@ -1192,7 +1625,7 @@
       function drawPercentChart(kind, canvas, tooltip, history, keys, meta, countKey, bucketSeconds) {
         const ctx = canvas.getContext("2d");
         const rect = canvas.getBoundingClientRect();
-        const width = Math.max(320, Math.floor(rect.width));
+        const width = Math.max(100, Math.floor(rect.width));
         const height = Math.max(220, Math.floor(rect.height));
         const ratio = window.devicePixelRatio || 1;
         canvas.width = width * ratio;
@@ -1214,9 +1647,25 @@
         ctx.fillStyle = surface;
         ctx.fillRect(0, 0, width, height);
 
-        const maxPoints = Math.max(36, Math.floor(plotWidth / 7));
-        const stride = Math.max(1, Math.ceil(history.length / maxPoints));
-        const bars = history.filter((_, index) => index % stride === 0 || index === history.length - 1);
+        // Plot every bin so narrow screens and keyboard navigation never skip bursts.
+        const bars = history;
+        if (windowButtons.length) {
+          const ready = Boolean(view.snapshot && bars.length);
+          byId(`${kind}-help`).hidden = !ready;
+          canvas.tabIndex = ready ? 0 : -1;
+          if (ready) {
+            canvas.setAttribute("role", "slider");
+            canvas.setAttribute("aria-valuemin", "1");
+            canvas.setAttribute("aria-valuemax", String(bars.length));
+            const hovered = bars.findIndex(bucket => bucket.ts === chartState[kind].activeBucket?.ts);
+            const index = hovered < 0 ? bars.length - 1 : hovered;
+            const bucket = bars[index];
+            canvas.setAttribute("aria-valuenow", String(index + 1));
+            canvas.setAttribute("aria-valuetext", `${formatTimeRange(bucket.ts, bucketSeconds)} · ${bucket.total} packets`);
+          } else {
+            canvas.removeAttribute("role");
+          }
+        }
         chartState[kind].points = [];
         chartState[kind].bucketSeconds = bucketSeconds;
         if (!bars.length) {
@@ -1383,11 +1832,33 @@
           return;
         }
         canvas.dataset.hoverBound = "true";
+        const stateEntry = chartState[kind];
+        function pointAt(event) {
+          const x = event.clientX - canvas.getBoundingClientRect().left;
+          return stateEntry.points.find(entry => x >= entry.xStart && x <= entry.xEnd);
+        }
+        canvas.addEventListener("click", event => openInterval(pointAt(event)?.bucket, canvas));
+        canvas.addEventListener("keydown", event => {
+          const points = stateEntry.points;
+          if (!view.snapshot || !points.length) return;
+          const last = points.length - 1;
+          const current = points.findIndex(point => point.bucket.ts === stateEntry.activeBucket?.ts);
+          const index = current < 0 ? last : current;
+          const moves = { Home: 0, End: last, ArrowRight: index + 1, ArrowUp: index + 1,
+            ArrowLeft: index - 1, ArrowDown: index - 1 };
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openInterval(points[index].bucket, canvas);
+          } else if (Object.hasOwn(moves, event.key)) {
+            event.preventDefault();
+            stateEntry.activeBucket = points[Math.max(0, Math.min(last, moves[event.key]))].bucket;
+            renderScheduler.request("charts");
+            renderScheduler.flush();
+          }
+        });
         canvas.addEventListener("mousemove", (event) => {
           const rect = canvas.getBoundingClientRect();
-          const x = event.clientX - rect.left;
-          const stateEntry = chartState[kind];
-          const point = stateEntry.points.find((entry) => x >= entry.xStart && x <= entry.xEnd);
+          const point = pointAt(event);
           if (!point) {
             stateEntry.activeBucket = null;
             hideTooltip(tooltip);
@@ -1415,35 +1886,38 @@
       }
 
       function renderCharts() {
+        const traffic = displayedTraffic();
         drawPercentChart(
           "route",
           elements.routeChart,
           elements.routeTooltip,
-          state.traffic.history,
+          traffic.history,
           ROUTE_KEYS,
           ROUTE_META,
           "route_counts",
-          state.traffic.bucket_seconds
+          traffic.bucket_seconds
         );
         drawPercentChart(
           "payload",
           elements.payloadChart,
           elements.payloadTooltip,
-          state.traffic.history,
+          traffic.history,
           PAYLOAD_KEYS,
           PAYLOAD_META,
           "payload_counts",
-          state.traffic.bucket_seconds
+          traffic.bucket_seconds
         );
       }
 
       const renderScheduler = window.DashboardUI.createRenderScheduler((sections) => {
         if (sections.has("broker")) renderBroker();
+        const traffic = displayedTraffic();
+        if (!traffic) return;
         if (sections.has("traffic") || sections.has("metrics")) renderMetrics();
         if (sections.has("traffic")) {
           renderInsights();
-          renderLegend(elements.routeLegend, ROUTE_KEYS, ROUTE_META, state.traffic.route_counts, state.traffic.route_rates);
-          renderLegend(elements.payloadLegend, PAYLOAD_KEYS, PAYLOAD_META, state.traffic.payload_counts, state.traffic.payload_rates);
+          renderLegend(elements.routeLegend, ROUTE_KEYS, ROUTE_META, traffic.route_counts, traffic.route_rates);
+          renderLegend(elements.payloadLegend, PAYLOAD_KEYS, PAYLOAD_META, traffic.payload_counts, traffic.payload_rates);
           renderTalkers();
           renderBursts();
         }
@@ -1463,6 +1937,22 @@
 
       function init() {
         initTheme();
+        if (windowButtons.length) {
+          for (const button of windowButtons) {
+            button.addEventListener("click", () => {
+              if (!button.disabled) selectWindow(Number(button.dataset.seconds));
+            });
+          }
+          byId("interval-close").addEventListener("click", () => closeInterval(true));
+          byId("interval-more").addEventListener("click", loadObservations);
+          window.addEventListener("pagehide", () => {
+            view.request?.abort();
+            closeInterval();
+          });
+          window.DashboardUI.pageInterval(() => {
+            if (!document.hidden && !view.request && view.enabled !== false) refreshWindow();
+          }, 15000);
+        }
         window.DashboardUI.connectStream("traffic", data => {
           if (data.type === "snapshot") {
             if (!validTraffic(data.traffic) || !Array.isArray(data.traffic.history) ||

@@ -9,9 +9,12 @@ For release changes, see [CHANGES.MD](./CHANGES.MD).
 - [Installation options](#installation-options)
 - [Connect your MQTT broker](#connect-your-mqtt-broker)
 - [Dashboard pages](#dashboard-pages)
+- [Install the dashboard](#install-the-dashboard)
+- [Traffic insights](#traffic-insights)
 - [Neighbor reports](#neighbor-reports)
 - [Battery telemetry](#battery-telemetry)
 - [Branding and links](#branding-and-links)
+- [Node analyzer links](#node-analyzer-links)
 - [API access and privacy](#api-access-and-privacy)
 - [Storage and retention](#storage-and-retention)
 - [Updates and backups](#updates-and-backups)
@@ -97,7 +100,7 @@ verification; it is not a substitute for configuring a trusted certificate.
 | Path | What it shows |
 | --- | --- |
 | `/` | Node presence, roles, last-seen times, packet details, and broker telemetry. |
-| `/traffic` | Retained unique-packet rates, route/payload mix, top talkers, and bursts. |
+| `/traffic` | Route and payload mix, reporting observers, verified originators and interval analysis. |
 | `/neighbors` | Observer-reported neighbor topology, signal quality, scopes, and link table. |
 | `/batteryinfo` | Optional decoded channel telemetry; returns 404 while disabled. |
 
@@ -115,6 +118,62 @@ unset `NODE_PURGE_SECONDS` is `3600`.
 Roles use explicit payload fields, then metadata/name hints, with per-node
 overrides available through `ROLE_OVERRIDES_FILE`. A displayed inferred role is
 not independent proof of the device's firmware configuration.
+
+## Install the dashboard
+
+Use HTTPS or localhost in a supported browser. Choose **Install app** when
+it appears, the browser's install menu, or **Add to Home Screen** in Safari.
+A plain HTTP LAN IP still works as a website, but is not a secure context for
+service workers. The app starts at `/` and uses `DASH_TITLE`. Shortcuts open
+Dashboard, Traffic, Neighbors and, when enabled, Battery.
+
+The service worker provides a static offline notice and retry link for those
+page routes. It does not save dashboard pages, API responses, credentials,
+packets or telemetry for offline use. Network access is required to see data.
+Serve this application at the root of its own origin: `/sw.js` uses scope `/`.
+
+## Traffic insights
+
+Select a window, then click or tap either chart or a burst to inspect the
+interval. Keyboard users can focus a chart, move between bins with the arrow
+keys or Home/End and press Enter. Use **Load older observations** to page
+through the interval. Its totals, packet classes and top observers cover all
+pages. Time windows refresh every 15 seconds in the foreground. **Live** keeps
+streaming path variants, while the adjacent reception and ranking panels use
+a timestamped snapshot. Select a fixed window for hash-based packet charts.
+The available periods are 5 minutes, 15 minutes, 1 hour, 6 hours, 12 hours
+and 24 hours, limited by `PACKET_RETENTION_SECONDS`. The template retains
+two hours by default. A comparison needs enough history for **two** equal
+windows. Missing baselines are not zero. Capture gaps during broker outages
+are not reconstructed. With packet retention disabled, persistent insights
+are unavailable; the short live view still works.
+
+- **Observations** count `*/packets` uploads, including RX, TX and unknown
+  directions. **Top Observers** ranks those uploads, not transmissions by
+  the observer. The observer comes from the reporting topic.
+- **Unique** counts the first sighting of each packet type and mesh hash in
+  the selected window. Different paths can carry the same packet. When the
+  hash is missing, the index uses the frame payload without the variable
+  route where possible, then the raw frame. Records without a usable identity
+  stay separate. Repeats are additional observations, not proven retransmissions.
+- **Multi-observer** counts unique packets reported as received by at least
+  two different observers. The percentage uses all unique packets as the
+  denominator. The average divides total observations by unique packets.
+- **Top Originators** covers signed MeshCore adverts only. The dashboard checks
+  the Ed25519 signature and checks any supplied full hash against the advert.
+  It does not assign a sender by MQTT origin, name, path prefix or receiver ID.
+- The overview groups path and trace traffic together, and direct and channel
+  text together. Expand the type breakdown for individual protocol classes.
+  Each chart bin counts first sightings in the window. Interval details count
+  all observations in that interval, so a packet first seen earlier can
+  appear again. The interval summary covers all pages, not just visible rows.
+
+The index catches up from stored packets in the background. It uses additional
+SQLite space for metadata, not another copy of each packet body. On the first
+start, allow it to catch up before comparing periods. The public `/health`
+field `traffic_index` reports progress and errors. A cached window can be up to
+five seconds old when requested. The legacy WebSocket and `/snapshot` counts
+retain their original identity rules and cumulative totals.
 
 ## Neighbor reports
 
@@ -135,6 +194,34 @@ the MQTT connection indicator when assessing freshness.
 
 Reported scopes describe the uploaded neighbor information; the graph should
 not be treated as proof of every possible RF path or repeater membership.
+
+Pan by dragging or using arrow keys. Zoom with the mouse wheel, pinch or
+use the buttons. **Reset view** restores the full graph. Select a device and
+choose **Focus selection** to dim unrelated links. Switch edge colors between
+SNR, scope discovery and RF freshness, or filter the graph and table by scope.
+The detail panel uses all current reports, not only the filtered rows.
+
+**Heard by** lists observers that report the selected node. **Hears** comes
+from that node's own table, if present. A reciprocal report requires both
+sides. A missing table means the reverse direction is unknown. A scope query
+timeout is not proof of radio failure. Compare measurement times before
+using the strongest reported SNR to select a receiver.
+
+Select a link or device and choose **View history**, or use **All reports**.
+The first table is a baseline. Later reports record additions, omissions,
+scope changes, count and SNR samples. An empty table is not the same as a
+removed MQTT topic. The plots use report times, not time since browser load.
+On upgrade, recent saved snapshots seed the baseline at their original times;
+the dashboard cannot reconstruct older changes from a single snapshot.
+Refresh the open history panel for new samples.
+
+`NEIGHBOR_HISTORY_SECONDS` defaults to `604800` (7 days), capped at `2592000`
+(30 days) and 250,000 event rows across observers. `0` disables collection
+and clears trend history without removing the latest tables. After changing
+it, recreate the service. The public `/neighbors/history` endpoint returns
+up to the newest 512 events in chronological order. Optional `node` and
+`peer` are full hexadecimal public keys; for a pair, `node` is the observing
+side. Check `truncated`, `first_at` and `last_at` for sample coverage.
 
 ## Battery telemetry
 
@@ -202,7 +289,7 @@ docker compose up -d --force-recreate mqtt-dashboard
 ```
 
 Select a linked node name in Dashboard, either endpoint in Neighbor Links,
-a public key in the detail panels, or a Top Talker to open that node in a new
+a public key in the detail panels, or a ranked observer or originator to open that node in a new
 tab. Click elsewhere on a row or a graph node for the local detail view.
 Only complete 64-character hexadecimal public keys are linked. Short IDs,
 names without a key and battery sender labels are not resolved by guesswork.
@@ -217,6 +304,11 @@ endpoint without a browser challenge or login. Lookups are on demand, limited
 to four concurrent requests, five seconds and 64 KiB per response. They do
 not forward dashboard cookies or credentials. A missing record or unavailable
 provider leaves the original tab running. No background node sync is required.
+
+Traffic interval rows link reported 16-digit hexadecimal hashes to the same
+provider: `?tab=Packets&hash=<hash>&analyze=1` in Beacon or `/#/packets/<hash>`
+in CoreScope. Missing or malformed hashes never generate links. The dashboard
+does not upload packet bodies to either provider.
 
 ## API access and privacy
 
@@ -233,8 +325,9 @@ credentials do not appear in copied URLs or URL logs. With no configured token,
 these endpoints are public.
 
 **This setting does not make the dashboard private.** Pages and `/ws` stay
-public, including neighbor topology delivered over WebSockets. `/traffic/packets`
-and enabled `/batteryinfo/data` are also outside this token middleware. Put the
+public, including neighbor topology delivered over WebSockets. `/traffic/packets`,
+`/traffic/window`, `/traffic/interval`, `/neighbors/history` and enabled
+`/batteryinfo/data` are also outside this token middleware. Put the
 whole application behind an authenticated reverse proxy or restrict network
 access if the deployment must be private. The proxy must support WebSocket
 upgrades for `/ws`.
@@ -252,11 +345,22 @@ curl -fsS http://localhost:8081/neighbors/data
 `/traffic/packets` accepts required epoch-time `start` and `end` parameters and an
 optional result limit. `/ws` supplies an initial snapshot and live updates.
 
+`/traffic/window?seconds=300` returns a current summary, an equal-length
+`previous` summary when retained, and chart data. Use `0` for all retained
+history, or `300`, `900`, `3600`, `21600`, `43200`, `86400` seconds. Longer
+periods are capped to retention. `/traffic/interval?start=...&end=...` accepts
+Unix seconds (inclusive start, exclusive end), at most an hour apart, and a
+`limit` of 1–200 (default 50). Keep the returned time bounds and pass
+`before=<next_before>&through=<through>` until the cursor is null. The first
+page fixes the index watermark so delayed uploads cannot change totals between pages. These new responses contain
+metadata, not raw or decrypted messages. An expired interval or cursor returns
+410; reopen it. Allow indexing to complete and retry a busy reader on 503.
+
 ### Connection recovery and monitoring
 
 `/health` is public. A healthy response is HTTP 200. HTTP 503 indicates a
 disconnected MQTT client, stopped network loop, unavailable broadcaster,
-failed or saturated SQLite writer, or an unhealthy enabled battery decoder.
+failed or saturated SQLite writer, failed traffic index, or an unhealthy enabled battery decoder.
 Use this endpoint for readiness monitoring, not as an instruction to restart
 on every broker outage. A quiet mesh alone is not a failure. Check
 `mqtt.last_rx_at` (Unix seconds), `mqtt.callback_errors_total`,
@@ -311,6 +415,10 @@ The standard Compose mount is `./data:/data`, with SQLite at
 template. Keep operator-owned files under a persistent mount.
 
 ## Updates and backups
+
+The first v1.4.0 start adds observation and neighbor-history tables. Allow free
+space for the index, its WAL and a separate backup. For a rollback, keep the
+previous image digest with the matching configuration and stopped data snapshot.
 
 Back up `.env`, your Compose file, custom mounts, and `data/` before upgrades.
 For a consistent simple file backup, stop this service before copying its data,
@@ -381,7 +489,9 @@ when reporting a problem.
 | --- | --- |
 | `backend/app.py` | FastAPI routes, MQTT lifecycle, SQLite state, decoding, and live broadcasts. |
 | `backend/static/index.html` | Node dashboard. |
-| `backend/static/traffic.html` | Traffic charts, top talkers and bursts. |
+| `backend/static/traffic.html` | Traffic charts, rankings and interval inspection. |
+| `backend/traffic_insights.py` | Background packet metadata index, windows and interval summaries. |
+| `backend/neighbor_history.py` | Neighbor baselines, changes, trends and expiration. |
 | `backend/live_stream.py` | Page subscriptions, flow control and stream revisions. |
 | `backend/packet_writer.py` | Batched SQLite writes and expiry. |
 | `backend/static/live-ui.js` | Browser stream recovery and render scheduling. |
