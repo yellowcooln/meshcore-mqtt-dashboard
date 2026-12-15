@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-analyzer="__ANALYZER__" data-node-base="__NODE_BASE__">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -362,12 +362,13 @@
         });
       }
 
-      function appendTextCell(row, primary, secondary = "", className = "") {
+      function appendTextCell(row, primary, secondary = "", nodeKey = null) {
         const cell = document.createElement("td");
-        if (className) cell.className = className;
         const main = document.createElement("div");
         main.className = "node-primary";
-        main.textContent = primary;
+        const link = window.DashboardUI.nodeLink(nodeKey, primary);
+        if (link) main.appendChild(link);
+        else main.textContent = primary;
         cell.appendChild(main);
         if (secondary) {
           const sub = document.createElement("div");
@@ -398,8 +399,8 @@
           const row = document.createElement("tr");
           if (state.selected && state.selected.type === "link" && state.selected.key === selectionKey(link)) row.classList.add("selected");
           row.addEventListener("click", () => selectLink(link));
-          appendTextCell(row, observerName(link.observer_id), shortKey(link.observer_id));
-          appendTextCell(row, displayName(link.neighbor_id), shortKey(link.neighbor_id));
+          appendTextCell(row, observerName(link.observer_id), shortKey(link.observer_id), link.observer_id);
+          appendTextCell(row, displayName(link.neighbor_id), shortKey(link.neighbor_id), link.neighbor_id);
           appendTextCell(row, link.snr === null || link.snr === undefined ? "--" : `${link.snr} dB`);
           appendTextCell(row, formatAge(link.heard_at), `snapshot ${formatAge(link.reported_at)} ago`);
           appendTextCell(row, (link.scopes || []).join(", ") || "--");
@@ -420,7 +421,9 @@
         title.textContent = label;
         const content = document.createElement("div");
         content.className = `detail-value${mono ? " mono" : ""}`;
-        content.textContent = value;
+        const link = mono && window.DashboardUI.nodeLink(value, value);
+        if (link) content.appendChild(link);
+        else content.textContent = value;
         block.append(title, content);
         return block;
       }

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-analyzer="__ANALYZER__" data-node-base="__NODE_BASE__">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -1057,33 +1057,61 @@
         }
       }
 
+      // Keep an active link in the DOM when a new packet changes the totals.
+      const talkerRows = new Map();
       function renderTalkers() {
+        const list = elements.talkersList;
         const talkers = state.traffic.top_talkers || [];
         if (!talkers.length) {
-          elements.talkersList.innerHTML = '<div class="empty-state">No retained talkers yet.</div>';
+          talkerRows.clear();
+          list.innerHTML = '<div class="empty-state">No retained talkers yet.</div>';
           return;
         }
-        elements.talkersList.innerHTML = talkers
-          .map((talker) => {
-            const shortTopic = compactTopic(talker.topic);
-            const label = talker.name || talker.node_id || shortTopic || "Unknown";
-            const detail = talker.name && talker.node_id ? talker.node_id : (shortTopic || "No topic");
-            return `
-              <div class="mini-row">
-                <div class="mini-top">
-                  <span class="mini-title">${escapeHtml(label)}</span>
-                  <span class="mini-value">${formatNumber(talker.packets)} packets</span>
-                </div>
-                <div class="mini-meta">${escapeHtml(detail)}</div>
-                <div class="mini-badges">
-                  <span class="badge">${escapeHtml(talker.route_lead || "other")}</span>
-                  <span class="badge">${escapeHtml(talker.payload_lead || "other")}</span>
-                  <span class="badge">${Number(talker.share || 0).toFixed(1)}%</span>
-                </div>
-              </div>
-            `;
-          })
-          .join("");
+        if (!talkerRows.size) list.replaceChildren();
+        const active = new Set();
+        let cursor = list.firstChild;
+        for (const talker of talkers) {
+          const key = talker.node_id || talker.topic || "unknown";
+          const shortTopic = compactTopic(talker.topic);
+          const label = talker.name || talker.node_id || shortTopic || "Unknown";
+          const detail = talker.name && talker.node_id ? talker.node_id : (shortTopic || "No topic");
+          active.add(key);
+          let cached = talkerRows.get(key);
+          if (!cached) {
+            const row = document.createElement("div");
+            row.className = "mini-row";
+            const top = document.createElement("div");
+            top.className = "mini-top";
+            const title = window.DashboardUI.nodeLink(talker.node_id, label) || document.createElement("span");
+            title.classList.add("mini-title");
+            const value = document.createElement("span");
+            value.className = "mini-value";
+            top.append(title, value);
+            const meta = document.createElement("div");
+            meta.className = "mini-meta";
+            const badges = document.createElement("div");
+            badges.className = "mini-badges";
+            const fields = Array.from({length: 3}, () => document.createElement("span"));
+            fields.forEach(field => field.className = "badge");
+            badges.append(...fields);
+            row.append(top, meta, badges);
+            cached = { row, title, value, meta, fields };
+            talkerRows.set(key, cached);
+          }
+          if (cached.title.textContent !== label) cached.title.textContent = label;
+          cached.value.textContent = `${formatNumber(talker.packets)} packets`;
+          cached.meta.textContent = detail;
+          cached.fields[0].textContent = talker.route_lead || "other";
+          cached.fields[1].textContent = talker.payload_lead || "other";
+          cached.fields[2].textContent = `${Number(talker.share || 0).toFixed(1)}%`;
+          if (cached.row !== cursor) list.insertBefore(cached.row, cursor);
+          cursor = cached.row.nextSibling;
+        }
+        for (const [key, entry] of talkerRows) {
+          if (active.has(key)) continue;
+          entry.row.remove();
+          talkerRows.delete(key);
+        }
       }
 
       function renderBursts() {

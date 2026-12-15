@@ -1,6 +1,7 @@
 # Changes
 
 ## v1.4.0 - Unreleased
+- Added optional Beacon and CoreScope node links to Dashboard, Neighbors and Traffic Top Talkers. Set `BEACON_URL` or `CORESCOPE_URL` to the public site root. Beacon resolves a full public key only when opened; leaving both settings blank keeps labels as plain text.
 - Fixed battery reports expiring with the shorter packet history. Battery backfill now recognizes normally saved JSON and numeric packet types, and can recover gaps from retained packets.
 - Fixed stale message rates and node counts when the broker goes quiet. Traffic charts now include the current partial interval after reconnecting. Top Talkers and chart headers fit narrow phone and tablet screens.
 - Added automatic reconnection, gap detection and fresh snapshots to the dashboard pages. Battery Info refreshes after new reports without clearing the last good readings on a failed refresh.
@@ -8,7 +9,7 @@
 - Batched SQLite packet and traffic writes and reused a background Node.js battery decoder. Both drain on graceful shutdown. Added an offline delivery and storage benchmark.
 - Added a public `/health` endpoint for MQTT, the broadcaster, the SQLite writer and the optional decoder. Replaced deprecated FastAPI startup and shutdown hooks with a lifespan handler.
 - Updated Python from `3.15.2` to `3.15.3` and Node.js 24 LTS from `24.22.3` to `24.24.0` for runtime and security fixes. Docker builds now refresh their base images and apply Debian updates.
-- Updated FastAPI from `0.165.0` to `0.168.1`, Uvicorn from `0.55.0` to `0.57.0`, and pip from `26.3` to `26.3.1`. Test dependencies now use `cryptography` `51.0.1` and HTTPX2 `2.18.1`.
+- Updated FastAPI from `0.165.0` to `0.168.1`, Uvicorn from `0.55.0` to `0.57.0`, and pip from `26.3` to `26.3.1`. Battery tests use `cryptography` `51.0.1`. HTTPX2 `2.18.1` now powers Beacon lookups as well as the test client.
 - Moved scheduled dependency checks to `dev` each weekday, including the separate pip installer pin. Python stays on 3.15 patches and Node.js stays on 24 LTS until a deliberate runtime upgrade.
 
 ## v1.3.6 - 2026-11-30

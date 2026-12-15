@@ -183,5 +183,24 @@
     });
   }
 
-  window.DashboardUI = { createRenderScheduler, connectStream, isRecord, whileActive, pageInterval };
+  // The server validates and selects one site root. MQTT supplies only a key
+  // and a text label, never a host, protocol, query string or HTML.
+  function nodeLink(key, label) {
+    const { analyzer, nodeBase } = document.documentElement.dataset;
+    if (!analyzer || !nodeBase || typeof key !== "string" ||
+        key.length !== 64 || !/^[0-9a-f]{64}$/i.test(key)) return null;
+    if (analyzer === "Beacon" ? nodeBase !== "/beacon/node/" :
+        analyzer !== "CoreScope" || !/^https?:\/\//i.test(nodeBase)) return null;
+    const link = document.createElement("a");
+    link.className = "node-link";
+    link.href = nodeBase + key.toLowerCase();
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.title = `Open node in ${analyzer} (new tab)`;
+    link.textContent = label;
+    link.addEventListener("click", event => event.stopPropagation());
+    return link;
+  }
+
+  window.DashboardUI = { createRenderScheduler, connectStream, isRecord, whileActive, pageInterval, nodeLink };
 })();

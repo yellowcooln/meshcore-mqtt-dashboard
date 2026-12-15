@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import paho.mqtt.client as mqtt
 
+import analyzer
 import packet_writer
 from live_stream import Delivery, PAGES, Viewer
 
@@ -304,6 +305,7 @@ async def lifespan(application):
 
 
 app = FastAPI(lifespan=lifespan)
+app.add_api_route("/beacon/node/{public_key}", analyzer.beacon_node, methods=["GET"], include_in_schema=False)
 started_at = time.monotonic()
 callback_errors = 0
 last_rx_at = None
@@ -499,7 +501,11 @@ def _render_html(
       f'<a class="github-link" id="external-link" href="{external_url}" '
       f'target="_blank" rel="noopener">{external_label}</a>'
     )
-  rendered = template.replace("__DASH_TITLE__", title)
+  provider, root = analyzer.selected()
+  node_base = "/beacon/node/" if provider == "Beacon" else (root + "#/nodes/" if root else "")
+  rendered = template.replace("__ANALYZER__", provider)
+  rendered = rendered.replace("__NODE_BASE__", html_escape(node_base, quote=True))
+  rendered = rendered.replace("__DASH_TITLE__", title)
   rendered = rendered.replace("__DASH_DESCRIPTION__", description)
   rendered = rendered.replace("__DASH_URL__", url)
   rendered = rendered.replace("__DASH_FAVICON_TAGS__", favicon_tags)

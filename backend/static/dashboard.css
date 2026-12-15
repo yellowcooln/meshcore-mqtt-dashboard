@@ -127,6 +127,9 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .chart-shell, .chart-wrap { background: var(--bg-soft); border-color: var(--line); border-radius: 14px; }
 .tag { color: var(--good); background: color-mix(in srgb, var(--good) 12%, transparent); }
 .tag.offline { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.node-link { color: var(--accent); text-decoration: underline; text-underline-offset: 0.18em; overflow-wrap: anywhere; }
+.node-link::after { content: "\00a0↗"; font-size: 0.85em; }
+.node-link:hover, .node-link:focus-visible { color: var(--ink); }
 .footer-note { margin: 16px 2px 0; color: var(--muted); font-size: 0.75rem; line-height: 1.5; }
 .footer-note a, .footer-link { color: var(--accent); text-decoration: none; font-weight: 700; }
 .footer-note a:hover { text-decoration: underline; }

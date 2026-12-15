@@ -174,6 +174,50 @@ or custom image; setting the URL does not copy the file. Use an HTTPS URL for
 externally hosted assets on HTTPS sites. The optional link is hidden when its
 URL is blank or invalid.
 
+## Node analyzer links
+
+Set **one** public site root in `.env`. For example, to use Beacon:
+
+```dotenv
+BEACON_URL=https://beacon.example.org
+CORESCOPE_URL=
+```
+
+Or use CoreScope:
+
+```dotenv
+BEACON_URL=
+CORESCOPE_URL=https://scope.example.org
+```
+
+Use an absolute HTTP or HTTPS root, optionally including a deployment subpath.
+Do not include credentials, a query string, or a node or API route. A trailing
+slash is optional. Both settings default to blank. Invalid roots are ignored;
+if both are valid, Beacon takes priority, as in Live Map. A failed Beacon
+lookup does not send the key to a second provider. The separate header button
+(`DASH_EXTERNAL_URL`) is unchanged. After editing `.env`, recreate the service:
+
+```bash
+docker compose up -d --force-recreate mqtt-dashboard
+```
+
+Select a linked node name in Dashboard, either endpoint in Neighbor Links,
+a public key in the detail panels, or a Top Talker to open that node in a new
+tab. Click elsewhere on a row or a graph node for the local detail view.
+Only complete 64-character hexadecimal public keys are linked. Short IDs,
+names without a key and battery sender labels are not resolved by guesswork.
+A reporting MQTT observer is not necessarily the original radio sender.
+
+CoreScope opens `/#/nodes/<lowercase-public-key>` under the configured root.
+Beacon uses an instance-specific node ID: the public dashboard navigation route
+`/beacon/node/<public-key>` looks up the exact key through that site's
+`api/v1/nodes` endpoint and redirects to `?tab=Nodes&node=<uuid>` only on a
+unique, verified match. The dashboard container needs access to this JSON
+endpoint without a browser challenge or login. Lookups are on demand, limited
+to four concurrent requests, five seconds and 64 KiB per response. They do
+not forward dashboard cookies or credentials. A missing record or unavailable
+provider leaves the original tab running. No background node sync is required.
+
 ## API access and privacy
 
 `DASH_API_TOKEN` optionally protects these HTTP endpoints:

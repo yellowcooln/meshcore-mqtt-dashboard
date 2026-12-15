@@ -78,8 +78,12 @@ document.getElementById('status-filter').value = 'all';
 sandbox.window = sandbox;
 const context = vm.createContext(sandbox);
 const mode = process.argv[2];
-const fixture = mode === 'stream' ? JSON.parse(fs.readFileSync(0, 'utf8')) : null;
+const fixture = ['stream', 'analyzer', 'surfaces'].includes(mode) ? JSON.parse(fs.readFileSync(0, 'utf8')) : null;
 const shared = fixture?.shared ?? fs.readFileSync(path.join(root, 'backend/static/live-ui.js'), 'utf8');
+if (mode === 'analyzer' || mode === 'surfaces') {
+  document.documentElement.dataset.analyzer = fixture.html.match(/data-analyzer="([^"]*)"/)[1];
+  document.documentElement.dataset.nodeBase = fixture.html.match(/data-node-base="([^"]*)"/)[1];
+}
 vm.runInContext(shared, context);
 const html = fixture?.html ?? fs.readFileSync(path.join(root, 'backend/static/index.html'), 'utf8');
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
@@ -158,6 +162,72 @@ if (mode === 'burst' || mode === 'hidden') {
   elements.get('node-sort').value = 'recent'; run('renderNodes()');
   assert.equal(table.children[0].children[1].textContent, 'Zulu', 'recent-first must remain available');
   console.log(JSON.stringify({mode, stableRows:true, recentSort:true}));
+} else if (mode === 'surfaces') {
+  const {page, key, expected, snapshot} = fixture;
+  const links = (node) => node.tagName === 'A' ? [node] : node.children.flatMap(links);
+  const check = (id, keys) => assert.deepEqual(links(elements.get(id)).map(a => a.href),
+    expected ? keys.map(k => expected + k.toLowerCase()) : []);
+  if (page === 'traffic') run('renderCharts = () => {}');
+  sockets[0].sendFrame({type:'snapshot',revision:0,broker:{connected:true},...snapshot});
+  assert.equal(sockets[0].closed, false);
+  if (page === 'traffic') {
+    check('talkers-list',[key]);
+    const prior = links(elements.get('talkers-list'))[0];
+    if (expected) assert.equal(prior.textContent,snapshot.traffic.top_talkers[0].name);
+    snapshot.traffic.top_talkers[0].name = 'New label';
+    sockets[0].sendFrame({type:'traffic_update',base:0,revision:1,traffic:snapshot.traffic,
+      events:[{ts:1710000302,route:'direct',payload:'message'}]});
+    advance(250);
+    check('talkers-list',[key]);
+    if (expected) {
+      assert.equal(prior,links(elements.get('talkers-list'))[0]);
+      assert.equal(prior.textContent,'New label');
+    }
+  } else {
+    const peer = snapshot.neighbors.links[0].neighbor_id;
+    check('neighbor-table',[key,peer]);
+    elements.get('neighbor-table').firstChild.events.get('click')();
+    advance(250);
+    check('topology-detail',[key,peer]);
+    run(`selectDevice('${peer}')`);
+    advance(250);
+    check('topology-detail',[peer]);
+    if (expected) {
+      let stopped = false;
+      links(elements.get('neighbor-table'))[0].events.get('click')({stopPropagation(){stopped=true;}});
+      assert.ok(stopped);
+      assert.equal(run('state.selected.key'),peer);
+    }
+  }
+  assert.equal(requests.length,0);
+} else if (mode === 'analyzer') {
+  const {key, expected} = fixture;
+  const label = '<img src=x onerror=fail()>';
+  const link = sandbox.DashboardUI.nodeLink(key.toUpperCase(), label);
+  if (expected) {
+    assert.equal(link.tagName, 'A');
+    assert.equal(link.href, expected + key);
+    assert.equal(link.textContent, label);
+    assert.equal(link.target, '_blank');
+    assert.equal(link.rel, 'noopener noreferrer');
+    assert.ok(!link.href.includes('token='));
+  } else assert.equal(link, null);
+  for (const bad of ['', null, key.slice(0, 8), key + '0', key + '\n', 'g'.repeat(64), 'topic:' + key]) {
+    assert.equal(sandbox.DashboardUI.nodeLink(bad, label), null);
+  }
+  sockets[0].sendFrame({type:'snapshot',revision:0,broker:{connected:true},sys_topics:{},
+    stats:{messages_total:1},nodes:[{node_id:key,name:label,last_seen:Date.now()/1000}]});
+  const cell = document.getElementById('node-table').firstChild.children[1];
+  if (expected) {
+    const anchor = cell.firstChild;
+    assert.equal(anchor.href, expected + key);
+    assert.equal(document.getElementById('node-key').firstChild.href, expected + key);
+    assert.equal(anchor.textContent, label);
+    sockets[0].sendFrame({type:'node_update',base:0,revision:1,node:{node_id:key,name:'Renamed'}});
+    advance(250);
+    assert.equal(cell.firstChild, anchor);
+    assert.equal(anchor.textContent, 'Renamed');
+  } else assert.equal(cell.textContent, label);
 } else if (mode === 'stream') {
   require('./stream_ui_checks.cjs')({ fixture, sockets, timers, emit, run, advance, visibility,
     requests, element: document.getElementById }).catch(error => {

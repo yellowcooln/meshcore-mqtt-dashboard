@@ -41,10 +41,12 @@ def test_node_dashboard_escapes_untrusted_meshcore_fields():
 def test_traffic_page_escapes_untrusted_talker_fields():
   html = (STATIC_DIR / "traffic.html").read_text(encoding="utf-8")
 
-  assert "${escapeHtml(label)}" in html
-  assert "${escapeHtml(detail)}" in html
-  assert "${escapeHtml(talker.route_lead || \"other\")}" in html
-  assert "${escapeHtml(talker.payload_lead || \"other\")}" in html
+  render = html.split("function renderTalkers()", 1)[1].split("function renderBursts()", 1)[0]
+  assert "cached.title.textContent = label;" in render
+  assert "cached.meta.textContent = detail;" in render
+  assert "textContent = talker.route_lead" in render
+  assert "textContent = talker.payload_lead" in render
+  assert "innerHTML" not in render.split("for (const talker of talkers)", 1)[1]
 
 
 def test_batteryinfo_page_escapes_untrusted_sender_and_message_fields():

@@ -1,4 +1,4 @@
-"""Exercise the production image without pytest, HTTPX or cryptography.
+"""Exercise the production image without pytest or cryptography.
 
 Run inside the built image with a disposable /data mount and --network none.
 The encrypted packet is a generated test fixture, never a real radio message.
@@ -58,7 +58,9 @@ console.log(JSON.stringify({ raw, node: process.version }));
 
 def main():
   assert sys.version_info[:2] == (3, 15), "Expected the production Python 3.15 runtime"
-  for name in ("pytest", "httpx", "httpx2", "cryptography"):
+  # HTTPX2 is now the production Beacon lookup client.
+  assert importlib.metadata.version("httpx2")
+  for name in ("pytest", "httpx", "cryptography"):
     try:
       importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:

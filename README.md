@@ -107,6 +107,7 @@ Settings are loaded from `.env`. See [`.env.example`](./.env.example) for the co
 | `MQTT_TLS`, `MQTT_CA_CERT` | TLS connection settings. |
 | `WEB_PORT`, `DASH_TITLE` | Web port and dashboard title. |
 | `DASH_BROKER_HOST` | Display-only broker label; does not change the connection address. |
+| `BEACON_URL`, `CORESCOPE_URL` | Optional [node links](./docs.md#node-analyzer-links). Set one public site root. Beacon takes priority if both are valid. |
 | `SYS_TOPICS_ENABLED` | Show or hide broker `$SYS` telemetry. |
 | `PACKET_RETENTION_SECONDS` | Packet history retention, capped at 24 hours. |
 | `DASH_API_TOKEN` | Optional protection for the HTTP data endpoints below. |
