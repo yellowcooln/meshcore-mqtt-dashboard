@@ -286,10 +286,12 @@
 
       .mini-list {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 10px;
       }
 
       .mini-row {
+        min-width: 0;
         padding: 12px 13px;
         border-radius: 16px;
         border: 1px solid var(--grid);
@@ -298,12 +300,15 @@
 
       .mini-top {
         display: flex;
+        flex-wrap: wrap;
         align-items: baseline;
         justify-content: space-between;
         gap: 10px;
       }
 
       .mini-title {
+        min-width: 0;
+        overflow-wrap: anywhere;
         font-weight: 700;
       }
 
@@ -399,6 +404,10 @@
       @media (max-width: 980px) {
         .layout {
           grid-template-columns: 1fr;
+        }
+
+        .panel-head {
+          flex-direction: column;
         }
 
         .panel-head-meta {

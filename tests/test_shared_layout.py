@@ -31,3 +31,17 @@ def test_pages_share_neighbors_styles_and_active_navigation(client, monkeypatch,
   assert css.status_code == 200
   assert "--bg: #09111b" in css.text
   assert "--bg: #eef3f8" in css.text
+
+
+def test_long_top_talkers_can_wrap_in_their_own_column(client):
+  html = client.get("/traffic").text
+  assert 'class="mini-list" id="talkers-list"' in html
+  assert 'class="mini-title"' in html and 'class="mini-value"' in html
+  def style(selector):
+    return html.split(selector + " {", 1)[1].split("}", 1)[0]
+  assert "grid-template-columns: minmax(0, 1fr)" in style(".mini-list")
+  assert "flex-wrap: wrap" in style(".mini-top")
+  assert "overflow-wrap: anywhere" in style(".mini-title")
+  assert "min-width: 0" in style(".mini-row")
+  tablet = html.split("@media (max-width: 980px)", 1)[1].split("@media", 1)[0]
+  assert "flex-direction: column" in tablet.split(".panel-head {", 1)[-1].split("}", 1)[0]

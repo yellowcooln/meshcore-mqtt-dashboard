@@ -2,7 +2,7 @@
 
 ## v1.4.0 - Unreleased
 - Fixed battery reports expiring with the shorter packet history. Battery backfill now recognizes normally saved JSON and numeric packet types, and can recover gaps from retained packets.
-- Fixed stale message rates and node counts when the broker goes quiet. Traffic charts now include the current partial interval after reconnecting.
+- Fixed stale message rates and node counts when the broker goes quiet. Traffic charts now include the current partial interval after reconnecting. Top Talkers and chart headers fit narrow phone and tablet screens.
 - Added automatic reconnection, gap detection and fresh snapshots to the dashboard pages. Battery Info refreshes after new reports without clearing the last good readings on a failed refresh.
 - Reduced live traffic by sending only the selected page's updates, grouping chart events and replacing only changed observer reports. Slow viewers reconnect independently. Existing `/ws` clients keep the original format.
 - Batched SQLite packet and traffic writes and reused a background Node.js battery decoder. Both drain on graceful shutdown. Added an offline delivery and storage benchmark.
