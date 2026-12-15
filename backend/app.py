@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager, AsyncExitStack
 from html import escape as html_escape
 import hashlib
 import heapq
@@ -13,14 +14,17 @@ import threading
 import time
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlparse
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Set
 
+import anyio
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import paho.mqtt.client as mqtt
+
+from live_stream import Delivery, PAGES, Viewer
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(ROOT_DIR, "static")
@@ -267,13 +271,39 @@ BATTERYINFO_HUM_PATTERN = re.compile(r"hum\s*=\s*(?P<value>na|-?\d+(?:\.\d+)?)%"
 BATTERYINFO_PRESS_PATTERN = re.compile(r"press\s*=\s*(?P<value>na|-?\d+(?:\.\d+)?)hpa", re.IGNORECASE)
 BATTERYINFO_ALT_PATTERN = re.compile(r"alt\s*=\s*(?P<value>na|-?\d+(?:\.\d+)?)m", re.IGNORECASE)
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(application):
+  global delivery, role_overrides, started_at
+  started_at = time.monotonic()
+  print(f"[mqtt-dashboard] Starting {APP_VERSION}", flush=True)
+  delivery = Delivery()
+  application.state.stopping = asyncio.Event()
+  async with AsyncExitStack() as stack:
+    role_overrides = _load_role_overrides()
+    _init_packet_db()
+    stack.callback(_close_packet_db)
+    _load_name_cache()
+    _load_neighbor_snapshots()
+    _load_traffic_events()
+    _load_batteryinfo_events()
+    application.state.broadcast_task = asyncio.create_task(_broadcast_worker())
+    stack.push_async_callback(_stop_broadcast)
+    stack.push_async_callback(asyncio.to_thread, stop_mqtt)
+    start_mqtt()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+started_at = time.monotonic()
+callback_errors = 0
+last_rx_at = None
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 state_lock = threading.Lock()
-ws_clients: Set[WebSocket] = set()
-ws_client_count = 0
-broadcast_queue: asyncio.Queue = asyncio.Queue()
+# Serialize the hand-off from a snapshot to a live subscription with ingest.
+# Network writes and SQLite queries from HTTP never hold this lock.
+ingest_gate = threading.RLock()
+delivery = Delivery()
 
 mqtt_client: Optional[mqtt.Client] = None
 packet_db: Optional[sqlite3.Connection] = None
@@ -329,7 +359,7 @@ class NodeState:
       "last_topic": self.last_topic,
       "last_payload_preview": self.last_payload_preview,
       "message_count": self.message_count,
-      "details": self.details,
+      "details": self.details.copy(),
       "online": bool(last_seen and (now - last_seen) <= MQTT_ONLINE_SECONDS),
     }
 
@@ -1066,6 +1096,13 @@ def _update_node(topic: str, payload_info: Dict[str, Any]) -> NodeState:
     if not node.first_seen:
       node.first_seen = now
     node.last_seen = now
+    # Paho processes observations in receipt order. Move a refresh instead of
+    # inserting another expiry entry for every packet from the same observer.
+    _activity_index()
+    _last_seen[node_id] = now
+    _last_seen.move_to_end(node_id)
+    _online[node_id] = now
+    _online.move_to_end(node_id)
     node.last_topic = topic
     node.message_count += 1
     node.last_payload_preview = _sanitize_text(payload_text)
@@ -1125,25 +1162,48 @@ def _should_ignore_retained_message(topic: str, msg: mqtt.MQTTMessage) -> bool:
   return topic.endswith("/internal")
 
 
+_indexed_nodes = nodes
+_last_seen = OrderedDict()
+_online = OrderedDict()
+
+
+def _activity_index():
+  # Only rebuild when the complete state owner is replaced, e.g. on reload.
+  global _indexed_nodes
+  if _indexed_nodes is not nodes:
+    _indexed_nodes = nodes
+    _last_seen.clear()
+    _online.clear()
+    for key, node in sorted(nodes.items(), key=lambda row: row[1].last_seen):
+      _last_seen[key] = _online[key] = node.last_seen
+
+
+def _expire_activity(now):
+  removed = []
+  with state_lock:
+    _activity_index()
+    while message_times and message_times[0] < now - STATS_WINDOW_SECONDS:
+      message_times.popleft()
+    while _online and next(iter(_online.values())) < now - MQTT_ONLINE_SECONDS:
+      _online.popitem(last=False)
+    if NODE_PURGE_SECONDS > 0:
+      while _last_seen and next(iter(_last_seen.values())) < now - NODE_PURGE_SECONDS:
+        node_id, _ = _last_seen.popitem(last=False)
+        _online.pop(node_id, None)
+        nodes.pop(node_id, None)
+        removed.append(node_id)
+  for node_id in removed:
+    _queue_broadcast({"type": "node_remove", "node_id": node_id})
+
+
 def _record_message() -> None:
   global message_total, last_message_at
   now = time.time()
-  removed_nodes = []
   with state_lock:
     message_total += 1
     last_message_at = now
     message_times.append(now)
-    cutoff = now - STATS_WINDOW_SECONDS
-    while message_times and message_times[0] < cutoff:
-      message_times.popleft()
-    if NODE_PURGE_SECONDS > 0:
-      purge_cutoff = now - NODE_PURGE_SECONDS
-      for node_id, node in list(nodes.items()):
-        if node.last_seen and node.last_seen < purge_cutoff:
-          nodes.pop(node_id, None)
-          removed_nodes.append(node_id)
-  for node_id in removed_nodes:
-    _queue_broadcast({"type": "node_remove", "node_id": node_id})
+  _expire_activity(now)
 
 
 def _empty_traffic_counts(keys: tuple) -> Dict[str, int]:
@@ -2205,12 +2265,9 @@ def _fetch_batteryinfo(now: Optional[float] = None) -> Dict[str, Any]:
 
 
 def _build_stats(now: float) -> Dict[str, Any]:
+  _expire_activity(now)
   with state_lock:
-    online_count = sum(
-      1
-      for node in nodes.values()
-      if node.last_seen and (now - node.last_seen) <= MQTT_ONLINE_SECONDS
-    )
+    online_count = len(_online)
     messages_per_min = 0.0
     if STATS_WINDOW_SECONDS > 0:
       messages_per_min = len(message_times) * (60.0 / STATS_WINDOW_SECONDS)
@@ -2227,6 +2284,7 @@ def _build_stats(now: float) -> Dict[str, Any]:
 
 def _build_snapshot(include_traffic: bool = True) -> Dict[str, Any]:
   now = time.time()
+  stats = _build_stats(now)
   with state_lock:
     nodes_list = [node.to_dict(now) for node in nodes.values()]
     sys_copy = dict(sys_topics)
@@ -2235,7 +2293,7 @@ def _build_snapshot(include_traffic: bool = True) -> Dict[str, Any]:
     "broker": broker_copy,
     "nodes": nodes_list,
     "sys_topics": sys_copy,
-    "stats": _build_stats(now),
+    "stats": stats,
     "neighbors": _build_neighbors_topology(),
   }
   if include_traffic:
@@ -2244,16 +2302,20 @@ def _build_snapshot(include_traffic: bool = True) -> Dict[str, Any]:
 
 
 def _queue_broadcast(message: Dict[str, Any]) -> None:
-  if not _has_ws_clients():
-    return
-  loop = getattr(app.state, "loop", None)
-  if loop and loop.is_running():
-    loop.call_soon_threadsafe(broadcast_queue.put_nowait, message)
+  delivery.publish(message)
 
 
 def _has_ws_clients() -> bool:
-  with state_lock:
-    return ws_client_count > 0
+  return delivery.interested()
+
+
+def _notify_topology():
+  # Legacy listeners use the original, per-observation shape. V2 listeners
+  # share a single topology build per burst, including retained deletions.
+  if delivery.interested(legacy=True):
+    _queue_broadcast({"type": "neighbors_update", "neighbors": _build_neighbors_topology()})
+  elif delivery.interested("neighbors_update"):
+    _queue_broadcast({"type": "neighbors_update"})
 
 
 def _ensure_neighbor_snapshots_table() -> None:
@@ -2591,27 +2653,52 @@ def _fetch_traffic_packets(start: float, end: float, limit: int) -> Dict[str, An
   }
 
 
+def _collect_updates(tick, heartbeat):
+  with ingest_gate:
+    if tick:
+      now = time.time()
+      if delivery.interested("stats_update"):
+        delivery.publish({"type": "stats_update", "stats": _build_stats(now)})
+      else:
+        _expire_activity(now)
+    if heartbeat:
+      delivery.publish({"type": "heartbeat"})
+    return delivery.collect(lambda: _build_traffic(time.time(), include_history=False),
+                            _build_neighbors_topology)
+
+
 async def _broadcast_worker() -> None:
-  while True:
-    message = await broadcast_queue.get()
-    if message is None:
+  next_tick = time.monotonic() + 1
+  next_heartbeat = time.monotonic() + 10
+  while not app.state.stopping.is_set():
+    try:
+      await asyncio.wait_for(app.state.stopping.wait(), timeout=delivery.interval)
       return
-    dead = []
-    for ws in list(ws_clients):
-      try:
-        await ws.send_json(message)
-      except Exception:
-        dead.append(ws)
-    for ws in dead:
-      ws_clients.discard(ws)
+    except TimeoutError:
+      pass
+    now = time.monotonic()
+    tick = now >= next_tick
+    heartbeat = now >= next_heartbeat
+    if tick:
+      next_tick = now + 1
+    if heartbeat:
+      next_heartbeat = now + 10
+    if tick or _has_ws_clients():
+      batches = await asyncio.to_thread(_collect_updates, tick, heartbeat)
+      delivery.distribute(batches)
 
 
 def mqtt_on_connect(client, userdata, flags, reason_code, properties=None):
   now = time.time()
+  failed = getattr(reason_code, "is_failure", reason_code not in (None, 0))
   with state_lock:
-    broker_state["connected"] = True
-    broker_state["last_connect"] = now
-    broker_state["last_error"] = ""
+    broker_state["connected"] = not failed
+    if not failed:
+      broker_state["last_connect"] = now
+    broker_state["last_error"] = "Connection refused" if failed else ""
+  if failed:
+    _queue_broadcast({"type": "broker_status", "broker": dict(broker_state)})
+    return
   # Subscribe to every topic in MQTT_TOPICS. This allows multiple topics to be
   # specified using a comma-separated string in MQTT_TOPIC_RAW.
   for _topic in MQTT_TOPICS:
@@ -2633,6 +2720,18 @@ def mqtt_on_disconnect(client, userdata, disconnect_flags=None, reason_code=None
 
 
 def mqtt_on_message(client, userdata, msg: mqtt.MQTTMessage):
+  # Exceptions escaping a callback can terminate Paho's network thread.
+  global callback_errors, last_rx_at
+  last_rx_at = time.time()
+  try:
+    with ingest_gate:
+      _ingest(msg)
+  except Exception as exc:
+    callback_errors += 1
+    print(f"[mqtt-dashboard] MQTT callback failed: {type(exc).__name__}", flush=True)
+
+
+def _ingest(msg: mqtt.MQTTMessage):
   payload_info = _decode_payload(msg.payload)
   topic = msg.topic
   should_broadcast = _has_ws_clients()
@@ -2659,12 +2758,7 @@ def mqtt_on_message(client, userdata, msg: mqtt.MQTTMessage):
   if tombstone_observer_id and not msg.payload:
     neighbor_updated = _delete_neighbor_snapshot(tombstone_observer_id)
     if should_broadcast and neighbor_updated:
-      _queue_broadcast(
-        {
-          "type": "neighbors_update",
-          "neighbors": _build_neighbors_topology(),
-        }
-      )
+      _notify_topology()
     return
 
   neighbor_snapshot = _normalize_neighbors_snapshot(topic, payload_info.get("json"), now)
@@ -2679,31 +2773,16 @@ def mqtt_on_message(client, userdata, msg: mqtt.MQTTMessage):
     _record_batteryinfo_event(topic, payload_info, node, now)
   if not should_broadcast:
     return
-  traffic_summary = None
-  if unique_packet_event:
-    traffic_summary = _build_traffic(now, include_history=False)
-  _queue_broadcast(
-    {
-      "type": "node_update",
-      "node": node.to_dict(now),
-      "stats": _build_stats(now),
-    }
-  )
-  if unique_packet_event and traffic_summary is not None:
-    _queue_broadcast(
-      {
-        "type": "traffic_update",
-        "event": unique_packet_event,
-        "traffic": traffic_summary,
-      }
-    )
+  if delivery.interested("node_update"):
+    _queue_broadcast({"type": "node_update", "node": node.to_dict(now),
+                      "stats": _build_stats(now)})
+  if unique_packet_event and delivery.interested("traffic_update"):
+    update = {"type": "traffic_update", "event": unique_packet_event}
+    if delivery.interested(legacy=True):
+      update["traffic"] = _build_traffic(now, include_history=False)
+    _queue_broadcast(update)
   if neighbor_updated:
-    _queue_broadcast(
-      {
-        "type": "neighbors_update",
-        "neighbors": _build_neighbors_topology(),
-      }
-    )
+    _notify_topology()
 
 
 def _load_role_overrides() -> Dict[str, str]:
@@ -2781,26 +2860,28 @@ def stop_mqtt() -> None:
     mqtt_client = None
 
 
-@app.on_event("startup")
-async def on_startup():
-  print(f"[mqtt-dashboard] Starting {APP_VERSION}", flush=True)
-  app.state.loop = asyncio.get_running_loop()
-  app.state.broadcast_task = asyncio.create_task(_broadcast_worker())
-  global role_overrides
-  role_overrides = _load_role_overrides()
-  _init_packet_db()
-  _load_name_cache()
-  _load_neighbor_snapshots()
-  _load_traffic_events()
-  _load_batteryinfo_events()
-  start_mqtt()
+async def _stop_broadcast():
+  app.state.stopping.set()
+  await app.state.broadcast_task
 
 
-@app.on_event("shutdown")
-async def on_shutdown():
-  stop_mqtt()
-  _close_packet_db()
-  await broadcast_queue.put(None)
+@app.get("/health")
+def health() -> JSONResponse:
+  client = mqtt_client
+  thread = getattr(client, "_thread", None)
+  alive = bool(thread and thread.is_alive())
+  connected = bool(client and client.is_connected())
+  task = getattr(app.state, "broadcast_task", None)
+  running = bool(task and not task.done())
+  ready = connected and alive and running
+  return JSONResponse(status_code=200 if ready else 503, content={
+    "status": "ok" if ready else "degraded",
+    "version": APP_VERSION,
+    "uptime_seconds": int(time.monotonic() - started_at),
+    "mqtt": {"connected": connected, "network_loop_alive": alive,
+             "last_rx_at": last_rx_at, "callback_errors_total": callback_errors},
+    "broadcaster": {"task_running": running, **delivery.health()},
+  })
 
 
 @app.middleware("http")
@@ -2827,7 +2908,7 @@ async def neighbors(request: Request) -> HTMLResponse:
 
 
 @app.get("/neighbors/data")
-async def neighbors_data() -> JSONResponse:
+def neighbors_data() -> JSONResponse:
   return JSONResponse(_build_neighbors_topology())
 
 
@@ -2839,24 +2920,24 @@ async def batteryinfo(request: Request) -> HTMLResponse:
 
 
 @app.get("/batteryinfo/data")
-async def batteryinfo_data() -> JSONResponse:
+def batteryinfo_data() -> JSONResponse:
   if not BATTERYINFO_ENABLED:
     raise HTTPException(status_code=404, detail="Not Found")
   return JSONResponse(_fetch_batteryinfo())
 
 
 @app.get("/snapshot")
-async def snapshot() -> JSONResponse:
+def snapshot() -> JSONResponse:
   return JSONResponse(_build_snapshot())
 
 
 @app.get("/stats")
-async def stats() -> JSONResponse:
+def stats() -> JSONResponse:
   return JSONResponse(_build_stats(time.time()))
 
 
 @app.get("/packets")
-async def packets(
+def packets(
   limit: int = Query(100, ge=1, le=1000),
   node_id: Optional[str] = Query(None),
 ) -> JSONResponse:
@@ -2864,7 +2945,7 @@ async def packets(
 
 
 @app.get("/traffic/packets")
-async def traffic_packets(
+def traffic_packets(
   start: float = Query(..., ge=0),
   end: float = Query(..., ge=0),
   limit: int = Query(80, ge=1, le=TRAFFIC_DRILLDOWN_LIMIT),
@@ -2872,19 +2953,67 @@ async def traffic_packets(
   return JSONResponse(_fetch_traffic_packets(start, end, limit))
 
 
+def _subscribe(viewer, requested_page):
+  with ingest_gate:
+    page = viewer.page
+    if page is None:
+      snapshot = _build_snapshot(include_traffic=requested_page not in {"dashboard", "neighbors"})
+    else:
+      now = time.time()
+      snapshot = {"broker": dict(broker_state), "revision": 0}
+      if page == "dashboard":
+        snapshot["stats"] = _build_stats(now)
+        with state_lock:
+          snapshot["nodes"] = [node.to_dict(now) for node in nodes.values()]
+          snapshot["sys_topics"] = dict(sys_topics)
+      elif page == "traffic":
+        snapshot["traffic"] = _build_traffic(now)
+      elif page == "neighbors":
+        snapshot["neighbors"] = _build_neighbors_topology()
+    delivery.activate(viewer)
+  return {"type": "snapshot", **snapshot}
+
+
+async def _watch_disconnect(ws):
+  while True:
+    if (await ws.receive())["type"] == "websocket.disconnect":
+      return
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
-  global ws_client_count
+  requested = ws.query_params.get("page")
+  scoped = ws.query_params.get("stream") == "2" and requested in PAGES
+  if scoped and requested == "battery" and not BATTERYINFO_ENABLED:
+    await ws.close(code=1008)
+    return
+  viewer = Viewer(requested if scoped else None)
   await ws.accept()
-  with state_lock:
-    ws_clients.add(ws)
-    ws_client_count = len(ws_clients)
-  include_traffic = ws.query_params.get("page") not in {"dashboard", "neighbors"}
-  await ws.send_json({"type": "snapshot", **_build_snapshot(include_traffic=include_traffic)})
   try:
-    while True:
-      await ws.receive_text()
-  except WebSocketDisconnect:
-    with state_lock:
-      ws_clients.discard(ws)
-      ws_client_count = len(ws_clients)
+    snapshot = await asyncio.to_thread(_subscribe, viewer, requested)
+    async with asyncio.timeout(delivery.timeout):
+      await ws.send_json(snapshot)
+    # Both tasks belong to the ASGI cancellation scope. A peer disconnect
+    # cancels even a blocked send, and a send timeout closes the receiver.
+    async with anyio.create_task_group() as group:
+      async def send_updates():
+        try:
+          await delivery.sender(ws, viewer)
+        except (WebSocketDisconnect, OSError, TimeoutError):
+          pass
+        finally:
+          group.cancel_scope.cancel()
+
+      group.start_soon(send_updates)
+      await _watch_disconnect(ws)
+      group.cancel_scope.cancel()
+      return
+  except (WebSocketDisconnect, OSError, TimeoutError):
+    pass
+  finally:
+    delivery.remove(viewer)
+  try:
+    async with asyncio.timeout(1):
+      await ws.close(code=1013)
+  except (WebSocketDisconnect, OSError, TimeoutError, RuntimeError):
+    pass

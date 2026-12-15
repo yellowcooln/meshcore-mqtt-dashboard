@@ -6,13 +6,6 @@ import pytest
 import app as dashboard_app
 
 
-@pytest.fixture(autouse=True)
-def isolated_broadcast_queue(monkeypatch):
-  # Each TestClient lifespan owns a different event loop.
-  import asyncio
-  monkeypatch.setattr(dashboard_app, "broadcast_queue", asyncio.Queue())
-
-
 class CountedEvent(dict):
   reads = 0
 

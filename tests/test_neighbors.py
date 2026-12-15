@@ -235,7 +235,7 @@ def test_live_neighbor_tombstone_broadcasts_removal_and_preserves_other_observer
     )
     assert dashboard_app._store_neighbor_snapshot(snapshot)
   events = []
-  monkeypatch.setattr(dashboard_app, "_has_ws_clients", lambda: True)
+  dashboard_app.delivery.subscribe(None)  # Existing unqualified WebSocket listener.
   monkeypatch.setattr(dashboard_app, "_queue_broadcast", events.append)
   message = SimpleNamespace(
     topic=f"meshcore/BOS/{OBSERVER_ID}/neighbors", payload=b"", retain=False
