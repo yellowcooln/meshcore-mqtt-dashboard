@@ -27,11 +27,16 @@ def test_template_replacements_escape_html(client):
 def test_node_dashboard_escapes_untrusted_meshcore_fields():
   html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
 
-  assert "cached.id.textContent = displayName;" in html
+  render = html.split("function renderNodeName(", 1)[1].split("function renderNodes()", 1)[0]
+  assert "innerHTML" not in render
+  assert "target.textContent = name;" in render
+  assert "icon.textContent = name.slice(0, end);" in render
+  assert "target.replaceChildren(icon, name.slice(end));" in render
+  assert "renderNodeName(cached.id, displayName)" in html
   assert "topicSpan.textContent = topic;" in html
   assert "valueSpan.textContent = formatNumber(data.value);" in html
   assert "${escapeHtml(node.node_id)}" in html
-  assert "${escapeHtml(node.name || \"--\")}" in html
+  assert 'renderNodeName(document.getElementById("node-display-name"), node.name || "--")' in html
   assert "${escapeHtml(node.role || \"Unknown\")}" in html
   assert "${escapeHtml(roleSource)}" in html
   assert "${escapeHtml(key)}" in html

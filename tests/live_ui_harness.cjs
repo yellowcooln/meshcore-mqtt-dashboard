@@ -37,12 +37,18 @@ class Element {
     this.parentNode = null; this.events = new Map(); this.classes = new Set();
     this.classList = { add: x => this.classes.add(x), toggle: (x, yes) => yes ? this.classes.add(x) : this.classes.delete(x) };
   }
-  set innerHTML(value) { this.html = value; this.children.forEach(x => x.parentNode = null); this.children = []; }
+  set textContent(value) { this.innerHTML = ''; this.text = String(value); }
+  get textContent() { return this.children.length ? this.children.map(el => el.textContent).join('') : this.text; }
+  set innerHTML(value) { this.html = value; this.text = ''; this.children.forEach(x => x.parentNode = null); this.children = []; }
   get innerHTML() { return this.html || ''; }
   get firstChild() { return this.children[0] || null; }
   get nextSibling() { if (!this.parentNode) return null; return this.parentNode.children[this.parentNode.children.indexOf(this) + 1] || null; }
   addEventListener(name, fn) { this.events.set(name, fn); }
-  append(...children) { children.forEach(child => this.appendChild(child)); }
+  append(...children) {
+    for (const child of children) {
+      this.appendChild(typeof child === 'string' ? Object.assign(new Element('#text'), {textContent: child}) : child);
+    }
+  }
   replaceChildren(...children) { this.innerHTML = ''; this.append(...children); }
   appendChild(el) { return this.insertBefore(el, null); }
   insertBefore(el, before) {
@@ -151,6 +157,29 @@ if (mode === 'burst' || mode === 'hidden') {
   for (let i=1;i<times.length;i++) assert.ok(times[i]-times[i-1]>=250, 'successive paints must be 250ms apart');
   assert.equal(run('state.stats.messages_total'), 1000);
   console.log(JSON.stringify({mode, processed:1000, paintTimes:times}));
+} else if (mode === 'emoji') {
+  const table = elements.get('node-table');
+  const show = name => {
+    run(`applyNodeUpdate({node_id:"abc",name:${JSON.stringify(name)},last_seen:Date.now()/1000})`);
+    advance(250);
+    assert.equal(run('state.nodes.get("abc").name'), name);
+    return table.firstChild.children[1];
+  };
+  for (const prefix of ['🇺🇸', '📡', '🛰️', '👩🏽‍🚀', '🇨🇦📻', '1️⃣']) {
+    const name = prefix + '<North & West>';
+    const cell = show(name);
+    assert.equal(cell.firstChild?.textContent, prefix, 'keep the complete leading emoji together');
+    assert.equal(cell.firstChild.className, 'node-emoji');
+    assert.equal(cell.textContent, name);
+    assert.equal(cell.title, 'abc');
+    const icon = cell.firstChild;
+    assert.equal(show(name).firstChild, icon, 'refresh must reuse unchanged labels');
+  }
+  for (const name of ['🇺🇸 North', '📡', 'North📡Side', '1234', 'Plain']) {
+    const cell = show(name);
+    assert.equal(cell.firstChild, null, 'no added gap for plain, already spaced or emoji-only names');
+    assert.equal(cell.textContent, name);
+  }
 } else if (mode === 'stable') {
   instrument(true);
   run('applySnapshot({broker:{},nodes:[{node_id:"z",name:"Zulu",last_seen:Date.now()/1000},{node_id:"a",name:"Alpha",last_seen:Date.now()/1000-1}]})'); advance(1000);

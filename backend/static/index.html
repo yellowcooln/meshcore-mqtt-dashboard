@@ -111,6 +111,14 @@
         font-weight: 600;
       }
 
+      .node-emoji {
+        margin-inline-end: 0.375em;
+      }
+
+      .node-emoji::after {
+        content: "\2060"; /* Keep the emoji with the first letter on narrow screens. */
+      }
+
       .tag {
         display: inline-flex;
         align-items: center;
@@ -512,6 +520,26 @@
 
       }
 
+      const nameSegments = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
+
+      function renderNodeName(target, name) {
+        // Keep flags, skin tones and joined emoji intact. Only the visual gap
+        // changes: copying, filtering and sorting use the original name.
+        let end = 0;
+        for (const { segment } of nameSegments?.segment(name) ?? []) {
+          if (!/^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3)/u.test(segment)) break;
+          end += segment.length;
+        }
+        if (!end || end === name.length || /\s/u.test(name[end])) {
+          target.textContent = name;
+          return;
+        }
+        const icon = document.createElement("bdi");
+        icon.className = "node-emoji";
+        icon.textContent = name.slice(0, end);
+        target.replaceChildren(icon, name.slice(end));
+      }
+
       function renderNodes() {
         const query = (elements.nodeFilter.value || "").trim().toLowerCase();
         const onlineOnly = elements.onlineOnly.checked;
@@ -572,7 +600,7 @@
           const status = node.online ? "Online" : "Offline";
           if (cached.tag.textContent !== status) cached.tag.textContent = status;
           const displayName = node.name || node.node_id;
-          if (cached.id.textContent !== displayName) cached.id.textContent = displayName;
+          if (cached.id.textContent !== displayName) renderNodeName(cached.id, displayName);
           cached.id.title = node.name ? node.node_id : "";
           const age = formatAge(node.last_seen);
           if (cached.seen.textContent !== age) cached.seen.textContent = age;
@@ -610,7 +638,7 @@
           </div>
           <div class="detail">
             <span>Name</span>
-            <div>${escapeHtml(node.name || "--")}</div>
+            <div id="node-display-name"></div>
           </div>
           <div class="detail">
             <span>Role</span>
@@ -630,6 +658,7 @@
           </div>
           <div class="details-list">${detailItems}</div>
         `;
+        renderNodeName(document.getElementById("node-display-name"), node.name || "--");
         const link = DashboardUI.nodeLink(node.node_id, node.node_id);
         if (link) document.getElementById("node-key").replaceChildren(link);
       }
