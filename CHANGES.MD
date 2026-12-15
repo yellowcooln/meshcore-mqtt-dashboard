@@ -1,5 +1,9 @@
 # Changes
 
+## v1.4.0 - Unreleased
+- Updated Node.js 24 LTS from `24.22.3` to `24.23.0` in the Docker image, local development environment, and CI.
+- Updated `cryptography` from `50.0.2` to `51.0.0` for the battery decoder tests. It remains a test-only dependency.
+
 ## v1.3.6 - 2026-11-30
 - Updated FastAPI from `0.162.2` to `0.165.0` and Uvicorn from `0.54.0` to `0.55.0`, including current HTTP/WebSocket fixes and explicit Python 3.15 support in Uvicorn.
 - Updated development HTTPX2 from `2.16.0` to `2.17.0`, with its matching HTTPcore2 dependency.
