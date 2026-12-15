@@ -438,7 +438,7 @@
           state.nodes.set(node.node_id, node);
         });
         if (!state.nodes.has(selectedNodeId)) {
-          selectedNodeId = state.nodes.keys().next().value || null;
+          selectedNodeId = null;
         }
         liveRenderer.request("all");
         liveRenderer.flush();
@@ -448,9 +448,6 @@
         state.nodes.set(node.node_id, node);
         if (stats) {
           state.stats = stats;
-        }
-        if (!selectedNodeId) {
-          selectedNodeId = node.node_id;
         }
         liveRenderer.request("nodes", "stats");
         if (node.node_id === selectedNodeId) liveRenderer.request("nodeDetail");
@@ -551,23 +548,32 @@
             id.className = "node-name";
             const seen = document.createElement("td");
             [statusCell, id, seen].forEach(cell => row.appendChild(cell));
-            row.addEventListener("click", () => {
-              selectedNodeId = node.node_id;
+            const select = () => {
+              selectedNodeId = row.dataset.nodeId;
               renderNodeDetail();
               renderNodes();
+            };
+            row.tabIndex = 0;
+            row.setAttribute("aria-controls", "node-detail");
+            row.addEventListener("click", select);
+            row.addEventListener("keydown", event => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                select();
+              }
             });
-            const link = DashboardUI.nodeLink(node.node_id, "");
-            if (link) id.appendChild(link);
-            cached = { row, tag, id: link || id, seen };
+            cached = { row, tag, id, seen };
             nodeRows.set(node.node_id, cached);
           }
-          cached.row.classList.toggle("selected", node.node_id === selectedNodeId);
+          const selected = node.node_id === selectedNodeId;
+          cached.row.classList.toggle("selected", selected);
+          cached.row.setAttribute("aria-selected", String(selected));
           cached.tag.className = "tag" + (node.online ? "" : " offline");
           const status = node.online ? "Online" : "Offline";
           if (cached.tag.textContent !== status) cached.tag.textContent = status;
           const displayName = node.name || node.node_id;
           if (cached.id.textContent !== displayName) cached.id.textContent = displayName;
-          if (cached.id.tagName !== "A") cached.id.title = node.name ? node.node_id : "";
+          cached.id.title = node.name ? node.node_id : "";
           const age = formatAge(node.last_seen);
           if (cached.seen.textContent !== age) cached.seen.textContent = age;
           if (cached.row !== cursor) elements.nodeTable.insertBefore(cached.row, cursor);
@@ -582,6 +588,10 @@
           return;
         }
         const online = isOnline(node);
+        const roleSource = {
+          override: "Manual override", payload: "Device report", signed_advert: "Signed advert",
+          payload_hint: "Inferred from software",
+        }[node.role_source] || "Not reported";
         const details = node.details || {};
         const detailItems = Object.entries(details)
           .map(
@@ -608,7 +618,7 @@
           </div>
           <div class="detail">
             <span>Role Source</span>
-            <div>${escapeHtml(node.role_source || "--")}</div>
+            <div>${escapeHtml(roleSource)}</div>
           </div>
           <div class="detail">
             <span>Last Seen</span>

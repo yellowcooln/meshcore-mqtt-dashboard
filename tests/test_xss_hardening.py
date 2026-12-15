@@ -33,7 +33,7 @@ def test_node_dashboard_escapes_untrusted_meshcore_fields():
   assert "${escapeHtml(node.node_id)}" in html
   assert "${escapeHtml(node.name || \"--\")}" in html
   assert "${escapeHtml(node.role || \"Unknown\")}" in html
-  assert "${escapeHtml(node.role_source || \"--\")}" in html
+  assert "${escapeHtml(roleSource)}" in html
   assert "${escapeHtml(key)}" in html
   assert "${escapeHtml(formatNumber(value))}" in html
 

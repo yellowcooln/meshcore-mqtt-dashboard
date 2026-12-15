@@ -55,7 +55,7 @@ def _verified_advert(body):
   return body[:32].hex()
 
 
-def _frame(kind, raw):
+def _frame_body(kind, raw):
   if len(raw) > 1024 or not re.fullmatch(r"(?:[a-f0-9]{2}){3,512}", raw):
     return None, None
   data = bytes.fromhex(raw)
@@ -68,10 +68,42 @@ def _frame(kind, raw):
   body = data[offset + 1 + width * hops:]
   if width == 4 or not body:
     return None, None
+  return body, hops
+
+
+def _frame(kind, raw):
+  body, hops = _frame_body(kind, raw)
+  if body is None:
+    return None, None
   # Hash the immutable payload, not the receiver-specific route. Traces also
   # include the path length as a little-endian uint16 in their identity.
   header = bytes([kind]) + (hops.to_bytes(2, "little") if kind == 9 else b"")
   return hashlib.sha256(header + body).hexdigest()[:16], _verified_advert(body) if kind == 4 else None
+
+
+def signed_advert_role(payload):
+  """The role belongs to the signer, never implicitly to an MQTT receiver."""
+  if not isinstance(payload, dict) or str(payload.get("packet_type")).strip() not in ("4", "04"):
+    return None
+  raw = payload.get("raw")
+  if not isinstance(raw, str) or len(raw) > 1024:
+    return None
+  body, _ = _frame_body(4, raw.strip().lower())
+  if not body:
+    return None
+  digest = payload.get("hash")
+  if digest not in (None, "") and str(digest).strip().lower() != hashlib.sha256(b"\x04" + body).hexdigest()[:16]:
+    return None
+  key = _verified_advert(body)
+  if not key:
+    return None
+  # MeshCore AdvertData: pubkey[32], little-endian timestamp, signature[64],
+  # then app flags (low nibble = device type) and optional location/features.
+  flags = body[100]
+  minimum = 101 + (8 if flags & 0x10 else 0) + (flags & 0x60).bit_count() * 2
+  if len(body) < minimum:
+    return None
+  return key, int.from_bytes(body[32:36], "little"), flags & 15
 
 
 def _project(row, redact):
@@ -115,6 +147,25 @@ def _project(row, redact):
   if digest and digest != derived:
     sender = None
   return (number, ts, observer, name, direction, kind, route, identity, digest, sender)
+
+
+def recent_advert_roles(db, cutoff, limit):
+  # Only during startup before MQTT starts. Bound work by the newest index
+  # entries, then read one original packet per distinct signed advert. Never
+  # restore packets.role: older installations persisted guesses there.
+  rows = db.execute("""SELECT a.sender, p.payload_json
+    FROM (SELECT sender, MAX(id) AS id FROM
+      (SELECT id, sender, identity FROM traffic_observations
+       WHERE ts >= ? ORDER BY ts DESC LIMIT 65536)
+      WHERE sender IS NOT NULL GROUP BY sender, identity ORDER BY MAX(id) DESC LIMIT ?
+    ) a JOIN packets p ON p.id=a.id WHERE length(p.payload_json) <= 65536""", (cutoff, limit))
+  for sender, text in rows:
+    try:
+      evidence = signed_advert_role(json.loads(text))
+    except (ValueError, TypeError, RecursionError):
+      continue
+    if evidence and evidence[0] == sender:
+      yield evidence
 
 
 class Index:

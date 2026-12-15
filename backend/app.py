@@ -164,6 +164,7 @@ DETAIL_KEYS = (
   "location",
 )
 DETAIL_SKIP_KEYS = {
+  *ROLE_KEYS,
   "raw",
   "packet",
   "packets",
@@ -209,42 +210,13 @@ TOPIC_SUFFIXES = set(
     "neighbors",
   )
 )
-ROLE_MAP = {
-  "1": "companion",
-  "2": "repeater",
-  "3": "room",
-}
+ROLE_MAP = {"1": "companion", "2": "repeater", "3": "room", "4": "sensor"}
 ROLE_ALIASES = {
-  "relay": "repeater",
-  "router": "repeater",
-  "portable": "companion",
+  "relay": "repeater", "router": "repeater", "portable": "companion",
+  "chat": "companion", "roomserver": "room",
 }
-ROLE_HINTS = (
-  ("repeater", "repeater"),
-  ("relay", "repeater"),
-  ("router", "repeater"),
-  ("room", "room"),
-  ("companion", "companion"),
-  ("portable", "companion"),
-)
-PAYLOAD_ROLE_HINTS = (
-  ("repeater", "repeater"),
-  ("relay", "repeater"),
-  ("router", "repeater"),
-  ("observer", "room"),
-  ("meshcore-ha", "room"),
-  ("home assistant", "room"),
-  (" room ", "room"),
-  ("room-", "room"),
-  ("-room", "room"),
-  ("server", "room"),
-  ("mqtt", "room"),
-  ("bridge", "room"),
-  ("gateway", "room"),
-  ("portable", "companion"),
-  ("handheld", "companion"),
-  ("phone", "companion"),
-)
+# These identify a specific application, not a generic MQTT transport or board.
+ROLE_PRODUCTS = {"openhop-repeater": "repeater", "pymc-repeater": "repeater"}
 SENSITIVE_DETAIL_KEYS = {
   "ip",
   "ipaddress",
@@ -283,6 +255,7 @@ async def lifespan(application):
   delivery = Delivery()
   application.state.stopping = asyncio.Event()
   role_overrides = _load_role_overrides()
+  advert_roles.clear()
   try:
     _init_packet_db()
     _load_name_cache()
@@ -296,6 +269,9 @@ async def lifespan(application):
         insights = traffic_insights.Index(packet_db, PACKET_DB_PATH, PACKET_RETENTION_SECONDS, _redact_sensitive_text)
         application.state.insights = insights
         stack.push_async_callback(asyncio.to_thread, insights.close)
+        now = time.time()
+        for evidence in traffic_insights.recent_advert_roles(packet_db, now - _advert_role_ttl(), ADVERT_ROLE_LIMIT):
+          _remember_advert(evidence, now)
       if packet_db is not None:
         await stack.enter_async_context(neighbor_history.maintenance(packet_db, packet_db_lock))
       _start_writer()
@@ -333,6 +309,8 @@ last_packet_purge = 0.0
 name_cache: Dict[str, str] = {}
 
 role_overrides: Dict[str, str] = {}
+advert_roles = OrderedDict()
+ADVERT_ROLE_LIMIT = 2048
 template_html_cache: Dict[str, str] = {}
 FAVICON_CONTENT_TYPES = {
   ".png": "image/png",
@@ -367,6 +345,8 @@ class NodeState:
   last_payload_preview: str = ""
   message_count: int = 0
   details: Dict[str, Any] = field(default_factory=dict)
+  reported_role: Optional[str] = None
+  product_role: Optional[str] = None
 
   def to_dict(self, now: float) -> Dict[str, Any]:
     last_seen = self.last_seen or 0.0
@@ -979,21 +959,20 @@ def _find_value(payload: Any, keys: tuple) -> Optional[Any]:
   return None
 
 
-def _normalize_role(value: Any) -> Optional[str]:
-  if value is None:
+def _normalize_role(value: Any, *, override=False) -> Optional[str]:
+  if isinstance(value, bool) or not isinstance(value, (str, int, float)):
     return None
-  if isinstance(value, (int, float)):
-    value = str(int(value))
-  if isinstance(value, str):
-    cleaned = value.strip().lower()
-    if not cleaned:
+  if isinstance(value, float):
+    if not value.is_integer():
       return None
-    if cleaned in ROLE_MAP:
-      return ROLE_MAP[cleaned]
-    if cleaned in ROLE_ALIASES:
-      return ROLE_ALIASES[cleaned]
+    value = int(value)
+  cleaned = str(value).strip().lower()
+  if cleaned in ROLE_MAP.values():
     return cleaned
-  return None
+  role = ROLE_MAP.get(cleaned) or ROLE_ALIASES.get(re.sub(r"[ _-]", "", cleaned))
+  if not role and override and isinstance(value, str):
+    return cleaned or None  # operator-defined labels are allowed only here
+  return role
 
 
 def _extract_node_id(payload: Any, topic: str) -> Optional[str]:
@@ -1025,42 +1004,104 @@ def _extract_name(payload: Any) -> Optional[str]:
   return None
 
 
-def _extract_role(payload: Any) -> Optional[str]:
-  value = _find_value(payload, ROLE_KEYS)
-  return _normalize_role(value)
+def _is_device_report(topic, node_id):
+  # Forwarded packets describe other devices. Their metadata is not a report
+  # of the receiving node's own role.
+  parts = topic.rstrip("/").split("/")
+  if parts[-1].lower() not in ("status", "state", "telemetry", "info"):
+    return False
+  owner = _normalize_pubkey(parts[-2]) if len(parts) > 1 else None
+  return not owner or owner == _normalize_pubkey(node_id)
 
 
-def _infer_role_from_name(name: Optional[str]) -> Optional[str]:
-  if not name:
-    return None
-  lowered = name.strip().lower()
-  for token, role in ROLE_HINTS:
-    if token in lowered:
-      return role
+def _extract_role(payload, node_id):
+  for report in (payload, payload.get("status"), payload.get("device"), payload.get("node")):
+    if not isinstance(report, dict):
+      continue
+    if any(str(report[k]).strip().lower() != node_id.lower() for k in
+           ("node_id", "nodeId", "device_id", "deviceId", "pubkey", "origin_id", "originId", "id")
+           if report.get(k) is not None):
+      continue
+    for key in ROLE_KEYS:
+      role = _normalize_role(report.get(key))
+      if role:
+        return role
   return None
 
 
 def _infer_role_from_payload(topic: str, payload: Any) -> Optional[str]:
-  signals = []
-  topic_lower = topic.strip().lower()
-  if topic_lower:
-    signals.append(topic_lower)
-  if not isinstance(payload, dict):
-    combined = " ".join(signals)
-  else:
-    for key in ("origin", "name", "model", "client_version", "firmware_version", "vendor"):
-      value = payload.get(key)
-      if isinstance(value, str):
-        cleaned = value.strip().lower()
-        if cleaned:
-          signals.append(cleaned)
-    combined = " ".join(signals)
-  if not combined:
+  if not isinstance(payload, dict) or not _is_device_report(topic, _extract_node_id(payload, topic)):
     return None
-  for token, role in PAYLOAD_ROLE_HINTS:
-    if token in combined:
-      return role
+  for field in ("model", "client_version", "firmware_version"):
+    value = payload.get(field)
+    if not isinstance(value, str):
+      continue
+    product = value.strip().lower().split("/", 1)[0].replace("_", "-").replace(" ", "-")
+    if product in ROLE_PRODUCTS:
+      return ROLE_PRODUCTS[product]
   return None
+
+
+def _refresh_role(node):
+  key = _normalize_pubkey(node.node_id) or node.node_id
+  override = role_overrides.get(key)
+  if override:
+    node.role, node.role_source = override, "override"
+  elif node.reported_role:
+    node.role, node.role_source = node.reported_role, "payload"
+  elif key in advert_roles:
+    node.role, node.role_source = advert_roles[key][1], "signed_advert"
+  elif node.product_role:
+    node.role, node.role_source = node.product_role, "payload_hint"
+  else:
+    node.role, node.role_source = None, None
+
+
+def _advert_role_ttl():
+  # No disk retention: keep only a short in-memory record for live nodes.
+  return min(PACKET_RETENTION_SECONDS or 3600, 86400)
+
+
+def _remember_advert(evidence, now):
+  key, stamp, kind = evidence
+  role = ROLE_MAP.get(str(kind))
+  if not role or not now - _advert_role_ttl() < stamp <= now + 300:
+    return set()
+  previous = advert_roles.get(key)
+  if previous and stamp <= previous[0]:
+    return set()
+  advert_roles[key] = (stamp, role)
+  advert_roles.move_to_end(key)
+  changed = {key} if not previous or previous[1] != role else set()
+  if len(advert_roles) > ADVERT_ROLE_LIMIT:
+    changed.add(advert_roles.popitem(last=False)[0])
+  return changed
+
+
+def _publish_role_changes(keys, now):
+  # Do not make a station online or change its message count just because
+  # another station heard it. Only refresh already present matching nodes.
+  if not keys:
+    return
+  updates = []
+  with state_lock:
+    for node in nodes.values():
+      if node.node_id.lower() not in keys:
+        continue
+      old = node.role, node.role_source
+      _refresh_role(node)
+      if old != (node.role, node.role_source):
+        updates.append(node.to_dict(now))
+  for update in updates:
+    _queue_broadcast({"type": "node_update", "node": update})
+
+
+def _expire_advert_roles(now):
+  cutoff = now - _advert_role_ttl()
+  expired = {key for key, (stamp, _) in advert_roles.items() if stamp <= cutoff}
+  for key in expired:
+    del advert_roles[key]
+  _publish_role_changes(expired, now)
 
 
 def _extract_details(payload: Any) -> Dict[str, Any]:
@@ -1131,17 +1172,15 @@ def _update_node(topic: str, payload_info: Dict[str, Any]) -> NodeState:
 
     if payload_json is not None:
       name = _extract_name(payload_json)
-      role = _extract_role(payload_json)
-      hinted_payload_role = _infer_role_from_payload(topic, payload_json)
       if name:
         node.name = name
         name_cache[node_id] = name
-      if role:
-        node.role = role
-        node.role_source = "payload"
-      elif hinted_payload_role:
-        node.role = hinted_payload_role
-        node.role_source = "payload_hint"
+      if isinstance(payload_json, dict) and _is_device_report(topic, node_id):
+        role = _extract_role(payload_json, node_id)
+        if role:
+          node.reported_role = role
+        if any(key in payload_json for key in ("model", "client_version", "firmware_version")):
+          node.product_role = _infer_role_from_payload(topic, payload_json)
       details = _extract_details(payload_json)
       if details:
         node.details.update(details)
@@ -1150,17 +1189,7 @@ def _update_node(topic: str, payload_info: Dict[str, Any]) -> NodeState:
       cached_name = name_cache.get(node_id)
       if cached_name:
         node.name = cached_name
-    if not node.role and node.name:
-      hinted_role = _infer_role_from_name(node.name)
-      if hinted_role:
-        node.role = hinted_role
-        node.role_source = "name_hint"
-
-    override_role = role_overrides.get(node_id)
-    if override_role:
-      node.role = override_role
-      node.role_source = "override"
-
+    _refresh_role(node)
     return node
 
 
@@ -2864,6 +2893,7 @@ def _collect_updates(tick, heartbeat):
   with ingest_gate:
     if tick:
       now = time.time()
+      _expire_advert_roles(now)
       if delivery.interested("stats_update"):
         delivery.publish({"type": "stats_update", "stats": _build_stats(now)})
       else:
@@ -2974,7 +3004,10 @@ def _ingest(msg: mqtt.MQTTMessage):
   ))
 
   packet_event = _extract_packet_event(topic, payload_info)
+  evidence = traffic_insights.signed_advert_role(payload_info.get("json")) if packet_event else None
+  changed = _remember_advert(evidence, now) if evidence else None
   node = _update_node(topic, payload_info)
+  _publish_role_changes(changed, now)
   _record_message()
   _save_packet(topic, payload_info, node)
   unique_packet_event = _record_traffic_event(packet_event)
@@ -3010,9 +3043,9 @@ def _load_role_overrides() -> Dict[str, str]:
   for key, value in raw.items():
     if not key:
       continue
-    role = _normalize_role(value)
+    role = _normalize_role(value, override=True)
     if role:
-      overrides[str(key).strip()] = role
+      overrides[_normalize_pubkey(key) or str(key).strip()] = role
   return overrides
 
 

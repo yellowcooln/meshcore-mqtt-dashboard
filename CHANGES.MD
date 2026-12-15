@@ -1,7 +1,8 @@
 # Changes
 
 ## v1.4.0 - Unreleased
-- Added optional Beacon and CoreScope node and packet links. Set `BEACON_URL` or `CORESCOPE_URL` to the public site root. Beacon resolves full node keys on demand. Both settings default to blank.
+- Added optional Beacon and CoreScope node and packet links. Set `BEACON_URL` or `CORESCOPE_URL` to the public site root. Select a Dashboard row to reveal its link in Node Detail. Beacon resolves full node keys on demand. Both settings default to blank.
+- Fixed false Room Server labels for MQTT uploaders. Node Detail shows the source of each role and uses signed adverts only for matching public keys. Unconfirmed devices without specific software evidence show Unknown.
 - Added selectable Traffic windows, previous-period comparisons, per-type counts and paginated chart drilldowns. Reception statistics distinguish repeated uploads and multiple receivers from unique packets. Top Observers and verified advert originators are ranked separately.
 - Added a focusable Neighbors graph with pan, zoom, direction highlights, flood-scope filtering and SNR, discovery or age colors. Device details distinguish reciprocal reports from missing data.
 - Added neighbor changes, count and SNR history with independent retention (`NEIGHBOR_HISTORY_SECONDS`, default 7 days). The first upgrade uses saved reports as baselines.

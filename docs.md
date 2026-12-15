@@ -115,9 +115,27 @@ live presence. `MQTT_ONLINE_SECONDS` controls online age, while
 template uses `300` and `600` seconds respectively; the code's fallback for an
 unset `NODE_PURGE_SECONDS` is `3600`.
 
-Roles use explicit payload fields, then metadata/name hints, with per-node
-overrides available through `ROLE_OVERRIDES_FILE`. A displayed inferred role is
-not independent proof of the device's firmware configuration.
+Select a row in **Nodes** to open **Node Detail**. The list never opens an
+external site. With a configured analyzer, the full public key in the detail
+panel is the link. You can also focus a row and press Enter or Space.
+
+**Role** and **Role Source** distinguish the radio from its MQTT uploader.
+The first available source wins:
+
+1. A manual `ROLE_OVERRIDES_FILE` entry for the node ID.
+2. A recognized role from the device's own status, state, telemetry or info
+   report (companion, repeater, room or sensor).
+3. The newest valid signed MeshCore advert for that exact public key, even if
+   another observer uploaded it. This does not update the signer's presence.
+4. An identified openHop Repeater or pyMC Repeater software product, labeled
+   as inferred. Otherwise, the role is **Unknown**.
+
+Names, topic labels, generic bridges, MQTT clients and the repeat switch do
+not establish device type. A signed advert identifies the role the node
+advertised, not whether forwarding is currently enabled. Advert evidence
+expires with the packet window (one hour in memory when storage is off).
+At startup the dashboard rechecks up to 2,048 distinct adverts from the
+newest 65,536 indexed observations. It does not reuse old role guesses.
 
 ## Install the dashboard
 
@@ -288,9 +306,9 @@ lookup does not send the key to a second provider. The separate header button
 docker compose up -d --force-recreate mqtt-dashboard
 ```
 
-Select a linked node name in Dashboard, either endpoint in Neighbor Links,
-a public key in the detail panels, or a ranked observer or originator to open that node in a new
-tab. Click elsewhere on a row or a graph node for the local detail view.
+On Dashboard, select a node first, then use the public key in **Node Detail**.
+In Neighbors, use either endpoint in Neighbor Links or a detail-panel key.
+In Traffic, use a ranked observer or originator. Links open in a new tab.
 Only complete 64-character hexadecimal public keys are linked. Short IDs,
 names without a key and battery sender labels are not resolved by guesswork.
 A reporting MQTT observer is not necessarily the original radio sender.

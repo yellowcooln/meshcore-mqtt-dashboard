@@ -41,6 +41,9 @@ module.exports = async ({ fixture, sockets, timers, emit, run, advance, visibili
     assert.equal(run('state.sysTopics["$SYS/load"].value'), 9);
     const row = element('node-table').firstChild;
     assert.equal(row.children[1].textContent, 'Alpha');
+    assert.equal(run('selectedNodeId'), null, 'a live update must not choose a node');
+    row.events.get('click')();
+    assert.equal(run('selectedNodeId'), 'a');
     ws.sendFrame({type: 'node_remove', node_id: 'a', base: 5, revision: 6});
     assert.ok(ws.closed, 'gap must reconnect before applying the frame');
     assert.ok(run('state.nodes.has("a")'));
@@ -96,6 +99,8 @@ module.exports = async ({ fixture, sockets, timers, emit, run, advance, visibili
     }
     ws = sockets.at(-1);
     ws.sendFrame({...snapshot, nodes: [node]});
+    assert.equal(run('selectedNodeId'), null, 'a new snapshot must not choose a node');
+    element('node-table').firstChild.events.get('keydown')({key:'Enter',preventDefault(){}});
     assert.equal(run('selectedNodeId'), 'a');
     ws.emit('error');
     ws.emit('close');

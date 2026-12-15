@@ -231,17 +231,29 @@ if (mode === 'burst' || mode === 'hidden') {
   }
   sockets[0].sendFrame({type:'snapshot',revision:0,broker:{connected:true},sys_topics:{},
     stats:{messages_total:1},nodes:[{node_id:key,name:label,last_seen:Date.now()/1000}]});
-  const cell = document.getElementById('node-table').firstChild.children[1];
+  const row = document.getElementById('node-table').firstChild;
+  const cell = row.children[1];
+  const detail = () => document.getElementById('node-key').firstChild;
+  assert.equal(cell.firstChild, null, 'names select a row and never navigate');
+  assert.equal(cell.textContent, label);
+  assert.equal(run('selectedNodeId'), null);
+  assert.equal(detail(), null);
+  row.events.get('click')();
+  assert.equal(run('selectedNodeId'), key);
+  assert.match(document.getElementById('node-detail').innerHTML, /Not reported/);
   if (expected) {
-    const anchor = cell.firstChild;
-    assert.equal(anchor.href, expected + key);
-    assert.equal(document.getElementById('node-key').firstChild.href, expected + key);
-    assert.equal(anchor.textContent, label);
-    sockets[0].sendFrame({type:'node_update',base:0,revision:1,node:{node_id:key,name:'Renamed'}});
-    advance(250);
-    assert.equal(cell.firstChild, anchor);
-    assert.equal(anchor.textContent, 'Renamed');
-  } else assert.equal(cell.textContent, label);
+    assert.equal(detail().href, expected + key);
+    assert.equal(detail().rel, 'noopener noreferrer');
+    assert.equal(detail().target, '_blank');
+  } else assert.equal(detail(), null);
+  sockets[0].sendFrame({type:'node_update',base:0,revision:1,node:{node_id:key,name:'Renamed',role:'repeater',role_source:'signed_advert'}});
+  advance(250);
+  assert.equal(document.getElementById('node-table').firstChild, row);
+  assert.equal(cell.firstChild, null);
+  assert.equal(cell.textContent, 'Renamed');
+  assert.match(document.getElementById('node-detail').innerHTML, /Signed advert/);
+  if (expected) assert.equal(detail().href, expected + key);
+  assert.equal(requests.length, 0);
 } else if (mode === 'stream') {
   require('./stream_ui_checks.cjs')({ fixture, sockets, timers, emit, run, advance, visibility,
     requests, element: document.getElementById }).catch(error => {
