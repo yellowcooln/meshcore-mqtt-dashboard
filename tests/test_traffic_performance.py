@@ -6,13 +6,6 @@ import pytest
 import app as dashboard_app
 
 
-@pytest.fixture(autouse=True)
-def isolated_broadcast_queue(monkeypatch):
-  # Each TestClient lifespan owns a different event loop.
-  import asyncio
-  monkeypatch.setattr(dashboard_app, "broadcast_queue", asyncio.Queue())
-
-
 class CountedEvent(dict):
   reads = 0
 
@@ -69,7 +62,7 @@ def test_legacy_websocket_keeps_traffic(client, suffix):
     assert "history" in ws.receive_json()["traffic"]
   assert "history" in client.get("/snapshot").json()["traffic"]
 
-# Frozen pre-index differential oracle; never used by the server.
+# Pre-index scan oracle with the corrected partial-bin window; never used by the server.
 LEGACY_BUILD_TRAFFIC = '''
 def _build_traffic(now: float, include_history: bool = True) -> Dict[str, Any]:
   with state_lock:
@@ -113,8 +106,12 @@ def _build_traffic(now: float, include_history: bool = True) -> Dict[str, Any]:
   history_seconds = max(1, TRAFFIC_HISTORY_SECONDS)
   bucket_seconds = max(1, math.ceil(history_seconds / TRAFFIC_CHART_BUCKETS))
   bucket_count = max(1, math.ceil(history_seconds / bucket_seconds))
-  start_second = int(now) - history_seconds + 1
-  bucket_start = (start_second // bucket_seconds) * bucket_seconds
+  # Independent scan: include enough aligned intervals for the oldest event
+  # through the present, with at least the normal chart width.
+  last = int(now) // bucket_seconds
+  oldest = min((int(event["ts"]) // bucket_seconds for event in events), default=last)
+  bucket_count = max(bucket_count, last - oldest + 1)
+  bucket_start = (last + 1 - bucket_count) * bucket_seconds
   history = []
   history_by_second: Dict[int, Dict[str, Any]] = {}
   for index in range(bucket_count):

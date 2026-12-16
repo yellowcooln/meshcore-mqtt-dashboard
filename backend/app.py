@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager, AsyncExitStack
 from html import escape as html_escape
 import hashlib
 import heapq
@@ -13,14 +14,22 @@ import threading
 import time
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlparse
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Set
 
+import anyio
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import paho.mqtt.client as mqtt
+
+import analyzer
+import neighbor_history
+import traffic_insights
+import packet_writer
+import pwa_icons
+from live_stream import Delivery, PAGES, Viewer
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(ROOT_DIR, "static")
@@ -30,7 +39,7 @@ BATTERYINFO_PATH = os.path.join(STATIC_DIR, "batteryinfo.html")
 NEIGHBORS_PATH = os.path.join(STATIC_DIR, "neighbors.html")
 BATTERYINFO_DECODER_PATH = os.path.join(ROOT_DIR, "scripts", "batteryinfo-decoder.cjs")
 DATA_DIR = os.path.join(os.path.dirname(ROOT_DIR), "data")
-APP_VERSION = "v1.3.6"
+APP_VERSION = "v1.4.0"
 
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
@@ -156,6 +165,7 @@ DETAIL_KEYS = (
   "location",
 )
 DETAIL_SKIP_KEYS = {
+  *ROLE_KEYS,
   "raw",
   "packet",
   "packets",
@@ -201,42 +211,13 @@ TOPIC_SUFFIXES = set(
     "neighbors",
   )
 )
-ROLE_MAP = {
-  "1": "companion",
-  "2": "repeater",
-  "3": "room",
-}
+ROLE_MAP = {"1": "companion", "2": "repeater", "3": "room", "4": "sensor"}
 ROLE_ALIASES = {
-  "relay": "repeater",
-  "router": "repeater",
-  "portable": "companion",
+  "relay": "repeater", "router": "repeater", "portable": "companion",
+  "chat": "companion", "roomserver": "room",
 }
-ROLE_HINTS = (
-  ("repeater", "repeater"),
-  ("relay", "repeater"),
-  ("router", "repeater"),
-  ("room", "room"),
-  ("companion", "companion"),
-  ("portable", "companion"),
-)
-PAYLOAD_ROLE_HINTS = (
-  ("repeater", "repeater"),
-  ("relay", "repeater"),
-  ("router", "repeater"),
-  ("observer", "room"),
-  ("meshcore-ha", "room"),
-  ("home assistant", "room"),
-  (" room ", "room"),
-  ("room-", "room"),
-  ("-room", "room"),
-  ("server", "room"),
-  ("mqtt", "room"),
-  ("bridge", "room"),
-  ("gateway", "room"),
-  ("portable", "companion"),
-  ("handheld", "companion"),
-  ("phone", "companion"),
-)
+# These identify a specific application, not a generic MQTT transport or board.
+ROLE_PRODUCTS = {"openhop-repeater": "repeater", "pymc-repeater": "repeater"}
 SENSITIVE_DETAIL_KEYS = {
   "ip",
   "ipaddress",
@@ -267,13 +248,61 @@ BATTERYINFO_HUM_PATTERN = re.compile(r"hum\s*=\s*(?P<value>na|-?\d+(?:\.\d+)?)%"
 BATTERYINFO_PRESS_PATTERN = re.compile(r"press\s*=\s*(?P<value>na|-?\d+(?:\.\d+)?)hpa", re.IGNORECASE)
 BATTERYINFO_ALT_PATTERN = re.compile(r"alt\s*=\s*(?P<value>na|-?\d+(?:\.\d+)?)m", re.IGNORECASE)
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(application):
+  global delivery, role_overrides, started_at
+  started_at = time.monotonic()
+  print(f"[mqtt-dashboard] Starting {APP_VERSION}", flush=True)
+  delivery = Delivery()
+  application.state.stopping = asyncio.Event()
+  application.state.icons = pwa_icons.IconCache()
+  role_overrides = _load_role_overrides()
+  advert_roles.clear()
+  try:
+    _init_packet_db()
+    _load_name_cache()
+    _load_neighbor_snapshots()
+    _load_traffic_events()
+    _start_decoder()
+    _load_batteryinfo_events()
+    async with AsyncExitStack() as stack:
+      application.state.insights = None
+      if packet_db is not None and PACKET_RETENTION_SECONDS > 0:
+        insights = traffic_insights.Index(packet_db, PACKET_DB_PATH, PACKET_RETENTION_SECONDS, _redact_sensitive_text)
+        application.state.insights = insights
+        stack.push_async_callback(asyncio.to_thread, insights.close)
+        now = time.time()
+        for evidence in traffic_insights.recent_advert_roles(packet_db, now - _advert_role_ttl(), ADVERT_ROLE_LIMIT):
+          _remember_advert(evidence, now)
+      if packet_db is not None:
+        await stack.enter_async_context(neighbor_history.maintenance(packet_db, packet_db_lock))
+      _start_writer()
+      application.state.broadcast_task = asyncio.create_task(_broadcast_worker())
+      stack.push_async_callback(_stop_broadcast)
+      stack.push_async_callback(asyncio.to_thread, stop_mqtt)
+      start_mqtt()
+      yield
+  finally:
+    # Do not close a shared connection if a worker is still draining it.
+    try:
+      await asyncio.to_thread(_stop_decoder)
+    finally:
+      await asyncio.to_thread(_stop_writer)
+    _close_packet_db()
+
+
+app = FastAPI(lifespan=lifespan)
+app.add_api_route("/beacon/node/{public_key}", analyzer.beacon_node, methods=["GET"], include_in_schema=False)
+started_at = time.monotonic()
+callback_errors = 0
+last_rx_at = None
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 state_lock = threading.Lock()
-ws_clients: Set[WebSocket] = set()
-ws_client_count = 0
-broadcast_queue: asyncio.Queue = asyncio.Queue()
+# Serialize the hand-off from a snapshot to a live subscription with ingest.
+# Network writes and SQLite queries from HTTP never hold this lock.
+ingest_gate = threading.RLock()
+delivery = Delivery()
 
 mqtt_client: Optional[mqtt.Client] = None
 packet_db: Optional[sqlite3.Connection] = None
@@ -282,12 +311,9 @@ last_packet_purge = 0.0
 name_cache: Dict[str, str] = {}
 
 role_overrides: Dict[str, str] = {}
+advert_roles = OrderedDict()
+ADVERT_ROLE_LIMIT = 2048
 template_html_cache: Dict[str, str] = {}
-FAVICON_CONTENT_TYPES = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-}
 TRAFFIC_ROUTE_KEYS = ("flood", "direct", "other")
 TRAFFIC_PAYLOAD_KEYS = ("trace", "advert", "message", "other")
 TRAFFIC_HISTORY_SECONDS = (
@@ -316,6 +342,8 @@ class NodeState:
   last_payload_preview: str = ""
   message_count: int = 0
   details: Dict[str, Any] = field(default_factory=dict)
+  reported_role: Optional[str] = None
+  product_role: Optional[str] = None
 
   def to_dict(self, now: float) -> Dict[str, Any]:
     last_seen = self.last_seen or 0.0
@@ -329,7 +357,7 @@ class NodeState:
       "last_topic": self.last_topic,
       "last_payload_preview": self.last_payload_preview,
       "message_count": self.message_count,
-      "details": self.details,
+      "details": self.details.copy(),
       "online": bool(last_seen and (now - last_seen) <= MQTT_ONLINE_SECONDS),
     }
 
@@ -394,21 +422,8 @@ def _load_html_template(path: str) -> str:
 
 
 def _resolve_favicon(public_url: str) -> Dict[str, str]:
-  if not DASH_LOGO_URL:
-    return {"url": "", "content_type": ""}
-  parsed = urlparse(DASH_LOGO_URL)
-  if parsed.scheme in ("http", "https") and parsed.netloc:
-    candidate = DASH_LOGO_URL
-  elif parsed.scheme or parsed.netloc:
-    return {"url": "", "content_type": ""}
-  else:
-    candidate = urljoin(public_url, DASH_LOGO_URL)
-  candidate_path = urlparse(candidate).path or ""
-  extension = os.path.splitext(candidate_path.lower())[1]
-  content_type = FAVICON_CONTENT_TYPES.get(extension, "")
-  if not content_type:
-    return {"url": "", "content_type": ""}
-  return {"url": candidate, "content_type": content_type}
+  content_type = pwa_icons.logo_type(DASH_LOGO_URL)
+  return {"url": urljoin(public_url, DASH_LOGO_URL) if content_type else "", "content_type": content_type}
 
 
 def _batteryinfo_channel_label() -> str:
@@ -459,14 +474,30 @@ def _render_html(
       f'<a class="github-link" id="external-link" href="{external_url}" '
       f'target="_blank" rel="noopener">{external_label}</a>'
     )
-  rendered = template.replace("__DASH_TITLE__", title)
+  provider, root = analyzer.selected()
+  node_base = "/beacon/node/" if provider == "Beacon" else (root + "#/nodes/" if root else "")
+  rendered = template.replace("__ANALYZER__", provider)
+  rendered = rendered.replace("__NODE_BASE__", html_escape(node_base, quote=True))
+  rendered = rendered.replace("__PACKET_BASE__", html_escape(root, quote=True))
+  rendered = rendered.replace("__DASH_TITLE__", title)
   rendered = rendered.replace("__DASH_DESCRIPTION__", description)
   rendered = rendered.replace("__DASH_URL__", url)
-  rendered = rendered.replace("__DASH_FAVICON_TAGS__", favicon_tags)
   rendered = rendered.replace("__DASH_EXTERNAL_LINK__", external_link)
   for key, value in (extra_replacements or {}).items():
     rendered = rendered.replace(key, value)
-  return rendered
+  rendered = rendered.replace("__DASH_FAVICON_TAGS__", favicon_tags)
+  app_name = html_escape(DASH_TITLE.strip() or "MQTT Observatory", quote=True)
+  touch_icon = pwa_icons.icon_url(pwa_icons.APPLE, DASH_LOGO_URL, APP_VERSION)
+  pwa_head = (
+    '  <link rel="manifest" href="/manifest.webmanifest" />\n'
+    '    <meta name="theme-color" content="#09111b" />\n'
+    '    <meta name="mobile-web-app-capable" content="yes" />\n'
+    '    <meta name="apple-mobile-web-app-capable" content="yes" />\n'
+    f'    <meta name="apple-mobile-web-app-title" content="{app_name}" />\n'
+    f'    <link rel="apple-touch-icon" sizes="180x180" href="{touch_icon}" />\n'
+    f'    <script defer src="/static/pwa/install.js?v={APP_VERSION}"></script>\n'
+  )
+  return rendered.replace("</head>", pwa_head + "  </head>", 1)
 
 
 def _render_index_html(public_url: str) -> str:
@@ -546,16 +577,8 @@ def _render_batteryinfo_html(public_url: str) -> str:
 
 
 def _parse_channel_secret(raw_value: str) -> Optional[str]:
-  cleaned = (raw_value or "").strip().lower()
-  if not cleaned:
-    return None
-  if len(cleaned) != 32:
-    return None
-  try:
-    bytes.fromhex(cleaned)
-  except ValueError:
-    return None
-  return cleaned
+  cleaned = raw_value.strip().lower() if isinstance(raw_value, str) else ""
+  return cleaned if re.fullmatch(r"[0-9a-f]{32}", cleaned) else None
 
 
 def _normalize_key(value: str) -> str:
@@ -681,13 +704,7 @@ def _normalize_pubkey(value: Any) -> Optional[str]:
   if not isinstance(value, str):
     return None
   cleaned = value.strip().lower()
-  if len(cleaned) != 64:
-    return None
-  try:
-    bytes.fromhex(cleaned)
-  except ValueError:
-    return None
-  return cleaned
+  return cleaned if re.fullmatch(r"[0-9a-f]{64}", cleaned) else None
 
 
 def _neighbors_observer_from_topic(topic: str) -> Optional[str]:
@@ -927,21 +944,20 @@ def _find_value(payload: Any, keys: tuple) -> Optional[Any]:
   return None
 
 
-def _normalize_role(value: Any) -> Optional[str]:
-  if value is None:
+def _normalize_role(value: Any, *, override=False) -> Optional[str]:
+  if isinstance(value, bool) or not isinstance(value, (str, int, float)):
     return None
-  if isinstance(value, (int, float)):
-    value = str(int(value))
-  if isinstance(value, str):
-    cleaned = value.strip().lower()
-    if not cleaned:
+  if isinstance(value, float):
+    if not value.is_integer():
       return None
-    if cleaned in ROLE_MAP:
-      return ROLE_MAP[cleaned]
-    if cleaned in ROLE_ALIASES:
-      return ROLE_ALIASES[cleaned]
+    value = int(value)
+  cleaned = str(value).strip().lower()
+  if cleaned in ROLE_MAP.values():
     return cleaned
-  return None
+  role = ROLE_MAP.get(cleaned) or ROLE_ALIASES.get(re.sub(r"[ _-]", "", cleaned))
+  if not role and override and isinstance(value, str):
+    return cleaned or None  # operator-defined labels are allowed only here
+  return role
 
 
 def _extract_node_id(payload: Any, topic: str) -> Optional[str]:
@@ -973,42 +989,104 @@ def _extract_name(payload: Any) -> Optional[str]:
   return None
 
 
-def _extract_role(payload: Any) -> Optional[str]:
-  value = _find_value(payload, ROLE_KEYS)
-  return _normalize_role(value)
+def _is_device_report(topic, node_id):
+  # Forwarded packets describe other devices. Their metadata is not a report
+  # of the receiving node's own role.
+  parts = topic.rstrip("/").split("/")
+  if parts[-1].lower() not in ("status", "state", "telemetry", "info"):
+    return False
+  owner = _normalize_pubkey(parts[-2]) if len(parts) > 1 else None
+  return not owner or owner == _normalize_pubkey(node_id)
 
 
-def _infer_role_from_name(name: Optional[str]) -> Optional[str]:
-  if not name:
-    return None
-  lowered = name.strip().lower()
-  for token, role in ROLE_HINTS:
-    if token in lowered:
-      return role
+def _extract_role(payload, node_id):
+  for report in (payload, payload.get("status"), payload.get("device"), payload.get("node")):
+    if not isinstance(report, dict):
+      continue
+    if any(str(report[k]).strip().lower() != node_id.lower() for k in
+           ("node_id", "nodeId", "device_id", "deviceId", "pubkey", "origin_id", "originId", "id")
+           if report.get(k) is not None):
+      continue
+    for key in ROLE_KEYS:
+      role = _normalize_role(report.get(key))
+      if role:
+        return role
   return None
 
 
 def _infer_role_from_payload(topic: str, payload: Any) -> Optional[str]:
-  signals = []
-  topic_lower = topic.strip().lower()
-  if topic_lower:
-    signals.append(topic_lower)
-  if not isinstance(payload, dict):
-    combined = " ".join(signals)
-  else:
-    for key in ("origin", "name", "model", "client_version", "firmware_version", "vendor"):
-      value = payload.get(key)
-      if isinstance(value, str):
-        cleaned = value.strip().lower()
-        if cleaned:
-          signals.append(cleaned)
-    combined = " ".join(signals)
-  if not combined:
+  if not isinstance(payload, dict) or not _is_device_report(topic, _extract_node_id(payload, topic)):
     return None
-  for token, role in PAYLOAD_ROLE_HINTS:
-    if token in combined:
-      return role
+  for field in ("model", "client_version", "firmware_version"):
+    value = payload.get(field)
+    if not isinstance(value, str):
+      continue
+    product = value.strip().lower().split("/", 1)[0].replace("_", "-").replace(" ", "-")
+    if product in ROLE_PRODUCTS:
+      return ROLE_PRODUCTS[product]
   return None
+
+
+def _refresh_role(node):
+  key = _normalize_pubkey(node.node_id) or node.node_id
+  override = role_overrides.get(key)
+  if override:
+    node.role, node.role_source = override, "override"
+  elif node.reported_role:
+    node.role, node.role_source = node.reported_role, "payload"
+  elif key in advert_roles:
+    node.role, node.role_source = advert_roles[key][1], "signed_advert"
+  elif node.product_role:
+    node.role, node.role_source = node.product_role, "payload_hint"
+  else:
+    node.role, node.role_source = None, None
+
+
+def _advert_role_ttl():
+  # No disk retention: keep only a short in-memory record for live nodes.
+  return min(PACKET_RETENTION_SECONDS or 3600, 86400)
+
+
+def _remember_advert(evidence, now):
+  key, stamp, kind = evidence
+  role = ROLE_MAP.get(str(kind))
+  if not role or not now - _advert_role_ttl() < stamp <= now + 300:
+    return set()
+  previous = advert_roles.get(key)
+  if previous and stamp <= previous[0]:
+    return set()
+  advert_roles[key] = (stamp, role)
+  advert_roles.move_to_end(key)
+  changed = {key} if not previous or previous[1] != role else set()
+  if len(advert_roles) > ADVERT_ROLE_LIMIT:
+    changed.add(advert_roles.popitem(last=False)[0])
+  return changed
+
+
+def _publish_role_changes(keys, now):
+  # Do not make a station online or change its message count just because
+  # another station heard it. Only refresh already present matching nodes.
+  if not keys:
+    return
+  updates = []
+  with state_lock:
+    for node in nodes.values():
+      if node.node_id.lower() not in keys:
+        continue
+      old = node.role, node.role_source
+      _refresh_role(node)
+      if old != (node.role, node.role_source):
+        updates.append(node.to_dict(now))
+  for update in updates:
+    _queue_broadcast({"type": "node_update", "node": update})
+
+
+def _expire_advert_roles(now):
+  cutoff = now - _advert_role_ttl()
+  expired = {key for key, (stamp, _) in advert_roles.items() if stamp <= cutoff}
+  for key in expired:
+    del advert_roles[key]
+  _publish_role_changes(expired, now)
 
 
 def _extract_details(payload: Any) -> Dict[str, Any]:
@@ -1066,23 +1144,28 @@ def _update_node(topic: str, payload_info: Dict[str, Any]) -> NodeState:
     if not node.first_seen:
       node.first_seen = now
     node.last_seen = now
+    # Paho processes observations in receipt order. Move a refresh instead of
+    # inserting another expiry entry for every packet from the same observer.
+    _activity_index()
+    _last_seen[node_id] = now
+    _last_seen.move_to_end(node_id)
+    _online[node_id] = now
+    _online.move_to_end(node_id)
     node.last_topic = topic
     node.message_count += 1
     node.last_payload_preview = _sanitize_text(payload_text)
 
     if payload_json is not None:
       name = _extract_name(payload_json)
-      role = _extract_role(payload_json)
-      hinted_payload_role = _infer_role_from_payload(topic, payload_json)
       if name:
         node.name = name
         name_cache[node_id] = name
-      if role:
-        node.role = role
-        node.role_source = "payload"
-      elif hinted_payload_role:
-        node.role = hinted_payload_role
-        node.role_source = "payload_hint"
+      if isinstance(payload_json, dict) and _is_device_report(topic, node_id):
+        role = _extract_role(payload_json, node_id)
+        if role:
+          node.reported_role = role
+        if any(key in payload_json for key in ("model", "client_version", "firmware_version")):
+          node.product_role = _infer_role_from_payload(topic, payload_json)
       details = _extract_details(payload_json)
       if details:
         node.details.update(details)
@@ -1091,17 +1174,7 @@ def _update_node(topic: str, payload_info: Dict[str, Any]) -> NodeState:
       cached_name = name_cache.get(node_id)
       if cached_name:
         node.name = cached_name
-    if not node.role and node.name:
-      hinted_role = _infer_role_from_name(node.name)
-      if hinted_role:
-        node.role = hinted_role
-        node.role_source = "name_hint"
-
-    override_role = role_overrides.get(node_id)
-    if override_role:
-      node.role = override_role
-      node.role_source = "override"
-
+    _refresh_role(node)
     return node
 
 
@@ -1125,25 +1198,48 @@ def _should_ignore_retained_message(topic: str, msg: mqtt.MQTTMessage) -> bool:
   return topic.endswith("/internal")
 
 
+_indexed_nodes = nodes
+_last_seen = OrderedDict()
+_online = OrderedDict()
+
+
+def _activity_index():
+  # Only rebuild when the complete state owner is replaced, e.g. on reload.
+  global _indexed_nodes
+  if _indexed_nodes is not nodes:
+    _indexed_nodes = nodes
+    _last_seen.clear()
+    _online.clear()
+    for key, node in sorted(nodes.items(), key=lambda row: row[1].last_seen):
+      _last_seen[key] = _online[key] = node.last_seen
+
+
+def _expire_activity(now):
+  removed = []
+  with state_lock:
+    _activity_index()
+    while message_times and message_times[0] < now - STATS_WINDOW_SECONDS:
+      message_times.popleft()
+    while _online and next(iter(_online.values())) < now - MQTT_ONLINE_SECONDS:
+      _online.popitem(last=False)
+    if NODE_PURGE_SECONDS > 0:
+      while _last_seen and next(iter(_last_seen.values())) < now - NODE_PURGE_SECONDS:
+        node_id, _ = _last_seen.popitem(last=False)
+        _online.pop(node_id, None)
+        nodes.pop(node_id, None)
+        removed.append(node_id)
+  for node_id in removed:
+    _queue_broadcast({"type": "node_remove", "node_id": node_id})
+
+
 def _record_message() -> None:
   global message_total, last_message_at
   now = time.time()
-  removed_nodes = []
   with state_lock:
     message_total += 1
     last_message_at = now
     message_times.append(now)
-    cutoff = now - STATS_WINDOW_SECONDS
-    while message_times and message_times[0] < cutoff:
-      message_times.popleft()
-    if NODE_PURGE_SECONDS > 0:
-      purge_cutoff = now - NODE_PURGE_SECONDS
-      for node_id, node in list(nodes.items()):
-        if node.last_seen and node.last_seen < purge_cutoff:
-          nodes.pop(node_id, None)
-          removed_nodes.append(node_id)
-  for node_id in removed_nodes:
-    _queue_broadcast({"type": "node_remove", "node_id": node_id})
+  _expire_activity(now)
 
 
 def _empty_traffic_counts(keys: tuple) -> Dict[str, int]:
@@ -1445,31 +1541,24 @@ def _persist_traffic_event(packet_event: Dict[str, Any]) -> None:
   global last_packet_purge
   if packet_db is None or PACKET_RETENTION_SECONDS <= 0:
     return
-  now = float(packet_event.get("ts") or time.time())
+  values = (
+    float(packet_event.get("ts") or time.time()),
+    packet_event.get("dedupe_key", ""),
+    packet_event.get("route", "other"),
+    packet_event.get("payload", "other"),
+    packet_event.get("node_id"),
+    packet_event.get("name"),
+    packet_event.get("topic", ""),
+  )
+  writer = _writer
+  if writer is not None:
+    writer.submit(packet_writer.TRAFFIC, values)
+    return
   with packet_db_lock:
-    packet_db.execute(
-      """
-      INSERT INTO traffic_events (ts, dedupe_key, route_class, payload_class, node_id, name, topic)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      """,
-      (
-        now,
-        packet_event.get("dedupe_key", ""),
-        packet_event.get("route", "other"),
-        packet_event.get("payload", "other"),
-        packet_event.get("node_id"),
-        packet_event.get("name"),
-        packet_event.get("topic", ""),
-      ),
+    last_packet_purge = packet_writer.write_sync(
+      packet_db, (packet_writer.TRAFFIC, values), PACKET_RETENTION_SECONDS,
+      BATTERYINFO_RETENTION_SECONDS, last_packet_purge,
     )
-    if now - last_packet_purge >= 60:
-      cutoff = now - PACKET_RETENTION_SECONDS
-      battery_cutoff = now - BATTERYINFO_RETENTION_SECONDS
-      packet_db.execute("DELETE FROM packets WHERE ts < ?", (cutoff,))
-      packet_db.execute("DELETE FROM traffic_events WHERE ts < ?", (cutoff,))
-      packet_db.execute("DELETE FROM batteryinfo_events WHERE ts < ?", (battery_cutoff,))
-      last_packet_purge = now
-    packet_db.commit()
 
 
 def _backfill_traffic_events_from_packets() -> None:
@@ -1737,8 +1826,13 @@ def _build_traffic(now: float, include_history: bool = True) -> Dict[str, Any]:
   history_seconds = max(1, TRAFFIC_HISTORY_SECONDS)
   bucket_seconds = max(1, math.ceil(history_seconds / TRAFFIC_CHART_BUCKETS))
   bucket_count = max(1, math.ceil(history_seconds / bucket_seconds))
-  start_second = int(now) - history_seconds + 1
-  bucket_start = (start_second // bucket_seconds) * bucket_seconds
+  # Align the right edge with the current partial bucket. When the window
+  # straddles two populated partial bins, retain the leading one as well.
+  end_bucket = (int(now) // bucket_seconds) * bucket_seconds
+  bucket_start = end_bucket - (bucket_count - 1) * bucket_seconds
+  if bucket_start - bucket_seconds in buckets:
+    bucket_start -= bucket_seconds
+    bucket_count += 1
   history = []
   for index in range(bucket_count):
     ts_value = bucket_start + (index * bucket_seconds)
@@ -1768,77 +1862,228 @@ def _build_traffic(now: float, include_history: bool = True) -> Dict[str, Any]:
   return traffic
 
 
+_DECODER_BATCH_SIZE = 128
+_DECODER_QUEUE_SIZE = 512
+_DECODER_TIMEOUT = 3.0
+_BatteryRow = tuple[float, str, Optional[str], Optional[str], str]
+
+
+class _BatteryDecoder:
+  """One local Node child. Startup decodes synchronously, MQTT feeds the FIFO."""
+
+  def __init__(self, channel_key: str):
+    self.channel_key = channel_key
+    self.child = None
+    self.io_lock = threading.Lock()
+    self.pending = deque()
+    self.condition = threading.Condition()
+    self.stopping = False
+    self.closing = False
+    self.failed = False
+    self.retrying = False
+    self.failures = 0
+    self.thread = threading.Thread(target=self._run, name="battery-decoder", daemon=True)
+
+  def submit(self, row: _BatteryRow) -> None:
+    # One final in-flight Paho callback can submit while the network stops.
+    with self.condition:
+      self.condition.wait_for(lambda: self.stopping or self.closing or len(self.pending) < _DECODER_QUEUE_SIZE)
+      if self.stopping or (self.closing and len(self.pending) >= _DECODER_QUEUE_SIZE + 1):
+        raise RuntimeError("Battery decoder is stopping")
+      self.pending.append(row)
+      self.condition.notify_all()
+
+  def _run(self) -> None:
+    while True:
+      with self.condition:
+        self.condition.wait_for(lambda: self.pending or self.stopping)
+        if not self.pending:
+          return
+        rows = [self.pending.popleft() for _ in range(min(len(self.pending), _DECODER_BATCH_SIZE))]
+        self.condition.notify_all()
+      # Keep the in-flight batch until the transaction succeeds. The unique
+      # index makes replay safe, including a failure after an uncertain commit.
+      delay = 0.05
+      while True:
+        try:
+          _process_batteryinfo_batch(rows, self.channel_key)
+          self.retrying = False
+          break
+        except Exception as exc:
+          if not self.retrying:
+            print(f"[mqtt-dashboard] retrying battery batch: {type(exc).__name__}", flush=True)
+          self.retrying = True
+          self.failures += 1
+          time.sleep(delay)
+          delay = min(1.0, delay * 2)
+
+  def close_child(self, *, abort: bool = False) -> None:
+    child = self.child
+    if child is None:
+      return
+    assert child.stdin is not None and child.stdout is not None
+    child.stdin.close()
+    if abort:
+      child.kill()
+    try:
+      child.wait(timeout=0.5)
+    except subprocess.TimeoutExpired:
+      child.kill()
+      child.wait()
+    finally:
+      child.stdout.close()
+      self.child = None
+
+  def _exchange(self, request: bytes) -> bytearray:
+    import selectors
+
+    if self.child is None:
+      self.child = subprocess.Popen(
+        ["node", BATTERYINFO_DECODER_PATH, "--worker"], cwd=ROOT_DIR,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+        env={k: os.environ[k] for k in ("PATH", "NODE_PATH") if k in os.environ},
+      )
+      assert self.child.stdin is not None and self.child.stdout is not None
+      os.set_blocking(self.child.stdin.fileno(), False)
+      os.set_blocking(self.child.stdout.fileno(), False)
+    # A stalled child can block either side of the pipe. One absolute deadline
+    # covers the complete write AND read, including partial frames.
+    child = self.child
+    assert child.stdin is not None and child.stdout is not None
+    deadline = time.monotonic() + _DECODER_TIMEOUT
+    data = memoryview(request)
+    response = bytearray()
+    with selectors.DefaultSelector() as selector:
+      selector.register(child.stdin, selectors.EVENT_WRITE)
+      while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not selector.select(remaining):
+          raise TimeoutError
+        if data:
+          data = data[os.write(child.stdin.fileno(), data):]
+          if not data:
+            selector.unregister(child.stdin)
+            selector.register(child.stdout, selectors.EVENT_READ)
+          continue
+        part = os.read(child.stdout.fileno(), 65536)
+        if not part or len(response) + len(part) > 2 * 1024 * 1024:
+          raise ValueError("Invalid decoder frame")
+        response.extend(part)
+        if response.endswith(b"\n"):
+          return response
+
+  def request(self, raw_hexes: list[str], channel_key: str) -> tuple[dict, str]:
+    frame = (json.dumps({"channelKey": channel_key, "rawHexes": raw_hexes}) + "\n").encode()
+    with self.io_lock:
+      # The child does no writes to storage. Retry the same batch once on a
+      # fresh pipe, never allowing a late response to answer a later request.
+      for _ in range(2):
+        try:
+          results = _decoder_results(json.loads(self._exchange(frame)), set(raw_hexes))
+          self.failed = False
+          return results, ""
+        except (OSError, ValueError, RecursionError) as exc:
+          self.failed = True
+          self.close_child(abort=True)
+          if isinstance(exc, FileNotFoundError):
+            return {}, "decoder_unavailable"
+      return {}, "decoder_failed"
+
+
+def _decoder_results(payload: Any, requested: set[str]) -> dict:
+  if not isinstance(payload, dict) or not isinstance(payload.get("results"), dict):
+    raise ValueError("Invalid decoder response")
+  for raw, item in payload["results"].items():
+    if (raw not in requested or not isinstance(item, dict)
+        or not isinstance(item.get("text"), str) or not item["text"].strip()
+        or type(item.get("sender_timestamp")) is not int or not 0 <= item["sender_timestamp"] <= 0xFFFFFFFF
+        or type(item.get("flags")) is not int or not 0 <= item["flags"] <= 255):
+      raise ValueError("Invalid decoder result")
+    item["text"].encode("utf-8")  # Reject unpaired surrogates before SQLite.
+  return payload["results"]
+
+
+_decoder: Optional[_BatteryDecoder] = None
+
+
+def _start_decoder() -> None:
+  global _decoder
+  if _decoder is not None or not BATTERYINFO_ENABLED or packet_db is None:
+    return
+  key = _parse_channel_secret(BATTERYINFO_CHANNEL_KEY)
+  if key is None:
+    return
+  decoder = _BatteryDecoder(key)
+  try:
+    decoder.request([], key)
+    decoder.thread.start()
+  except BaseException:
+    decoder.close_child(abort=True)
+    raise
+  _decoder = decoder
+
+
+def _stop_decoder() -> None:
+  global _decoder
+  decoder = _decoder
+  if decoder is None:
+    return
+  with decoder.condition:
+    decoder.stopping = True
+    decoder.condition.notify_all()
+  decoder.thread.join(timeout=20)
+  if decoder.thread.is_alive():
+    raise TimeoutError("Battery queue still draining; keep SQLite open")
+  with decoder.io_lock:
+    decoder.close_child()
+  _decoder = None
+
+
+def _decoder_health() -> Dict[str, Any]:
+  decoder = _decoder
+  if decoder is None:
+    return {"healthy": not BATTERYINFO_ENABLED, "pending": 0}
+  child = decoder.child
+  return {
+    "failures": decoder.failures,
+    "healthy": (not decoder.failed and not decoder.retrying and decoder.thread.is_alive()
+                and child is not None and child.poll() is None),
+    "pending": len(decoder.pending),
+  }
+
+
+def _batteryinfo_raw(value: Any) -> str:
+  # Keep even malformed MQTT values out of the queue and private pipe.
+  if not isinstance(value, str) or len(value) > 2048:
+    return ""
+  raw = value.strip()
+  if len(raw) < 6 or len(raw) % 2 or not re.fullmatch(r"[0-9a-fA-F]+", raw):
+    return ""
+  return raw.upper()
+
+
 def _decode_group_text_payloads(
   raw_hex_values: list[str],
   channel_key: str,
 ) -> tuple[Dict[str, Dict[str, Any]], str]:
-  normalized = []
-  seen = set()
-  for raw_hex in raw_hex_values:
-    candidate = str(raw_hex or "").strip().upper()
-    if not candidate or candidate in seen:
-      continue
-    seen.add(candidate)
-    normalized.append(candidate)
+  normalized = list(dict.fromkeys(raw for value in raw_hex_values if (raw := _batteryinfo_raw(value))))
   if not normalized:
     return {}, ""
-
-  decoded_by_raw: Dict[str, Dict[str, Any]] = {}
-  chunk_size = 500
-  for index in range(0, len(normalized), chunk_size):
-    chunk = normalized[index:index + chunk_size]
-    try:
-      completed = subprocess.run(
-        ["node", BATTERYINFO_DECODER_PATH],
-        input=json.dumps({
-          "channelKey": channel_key,
-          "rawHexes": chunk,
-        }),
-        text=True,
-        capture_output=True,
-        check=True,
-        cwd=ROOT_DIR,
-        timeout=20,
-      )
-    except FileNotFoundError:
-      print("[mqtt-dashboard] batteryinfo decoder unavailable: node missing")
-      return {}, "decoder_unavailable"
-    except subprocess.TimeoutExpired:
-      print("[mqtt-dashboard] batteryinfo decoder timed out")
-      return {}, "decoder_failed"
-    except subprocess.CalledProcessError as exc:
-      stderr = (exc.stderr or "").strip()
-      if stderr:
-        print(f"[mqtt-dashboard] batteryinfo decoder failed: {stderr}")
-      else:
-        print("[mqtt-dashboard] batteryinfo decoder failed")
-      return {}, "decoder_failed"
-
-    try:
-      payload = json.loads(completed.stdout or "{}")
-    except json.JSONDecodeError:
-      print("[mqtt-dashboard] batteryinfo decoder returned invalid JSON")
-      return {}, "decoder_failed"
-
-    results = payload.get("results")
-    if not isinstance(results, dict):
-      print("[mqtt-dashboard] batteryinfo decoder returned invalid payload")
-      return {}, "decoder_failed"
-
-    for raw_hex, decoded in results.items():
-      normalized_raw = str(raw_hex or "").strip().upper()
-      if not normalized_raw or not isinstance(decoded, dict):
-        continue
-      text = str(decoded.get("text") or "").strip()
-      if not text:
-        continue
-      decoded_by_raw[normalized_raw] = {
-        "sender_timestamp": int(decoded.get("sender_timestamp") or 0),
-        "flags": int(decoded.get("flags") or 0),
-        "text": text,
-      }
-
-  return decoded_by_raw, ""
+  # Non-lifespan callers own a short-lived decoder and must reap it too.
+  active = _decoder
+  decoder = active or _BatteryDecoder(channel_key)
+  decoded_by_raw = {}
+  try:
+    for index in range(0, len(normalized), _DECODER_BATCH_SIZE):
+      chunk = normalized[index:index + _DECODER_BATCH_SIZE]
+      results, error = decoder.request(chunk, channel_key)
+      if error:
+        return {}, error
+      decoded_by_raw.update(results)
+    return decoded_by_raw, ""
+  finally:
+    if active is None:
+      decoder.close_child()
 
 
 def _parse_optional_metric(match: Optional[re.Match]) -> Optional[float]:
@@ -1848,7 +2093,8 @@ def _parse_optional_metric(match: Optional[re.Match]) -> Optional[float]:
   if raw_value == "na":
     return None
   try:
-    return float(raw_value)
+    value = float(raw_value)
+    return value if math.isfinite(value) else None
   except ValueError:
     return None
 
@@ -1864,12 +2110,12 @@ def _parse_batteryinfo_message(text: str) -> Optional[Dict[str, Any]]:
     prefix = prefix.strip()
     body = body.strip()
   battery_match = BATTERYINFO_BATTERY_PATTERN.search(body)
-  if not battery_match:
+  if not battery_match or not math.isfinite(volts := float(battery_match.group("volts"))):
     return None
   return {
     "sender_name": prefix or None,
     "message_body": body,
-    "battery_v": float(battery_match.group("volts")),
+    "battery_v": volts,
     "battery_percent": int(battery_match.group("percent")),
     "temp_c": _parse_optional_metric(BATTERYINFO_TEMP_PATTERN.search(body)),
     "humidity_percent": _parse_optional_metric(BATTERYINFO_HUM_PATTERN.search(body)),
@@ -1882,44 +2128,36 @@ def _batteryinfo_key_fingerprint(channel_key: str) -> str:
   return hashlib.sha256(channel_key.encode("ascii", "ignore")).hexdigest()
 
 
-def _decode_batteryinfo_entries(
-  rows: list[tuple[Any, Any, Any, Any, Any]],
-  channel_key: str,
-) -> tuple[list[Dict[str, Any]], str]:
-  raw_hex_values = []
-  for _, _, _, _, payload_json_text in rows:
-    if not payload_json_text:
-      continue
+def _batteryinfo_row(ts, topic, node_id, name, payload) -> Optional[_BatteryRow]:
+  if not isinstance(ts, (int, float)) or not math.isfinite(ts):
+    return None
+  if isinstance(payload, (str, bytes)):
     try:
-      payload_json = json.loads(payload_json_text)
-    except json.JSONDecodeError:
-      continue
-    if not isinstance(payload_json, dict):
-      continue
-    if str(payload_json.get("packet_type") or "").strip() != "5":
-      continue
-    raw_hex = str(payload_json.get("raw") or "").strip().upper()
-    if raw_hex:
-      raw_hex_values.append(raw_hex)
+      payload = json.loads(payload)
+    except (ValueError, RecursionError):
+      return None
+  if not isinstance(payload, dict):
+    return None
+  packet_type = payload.get("packet_type")
+  if packet_type != 5 and not (isinstance(packet_type, str) and packet_type.strip() == "5"):
+    return None
+  raw = _batteryinfo_raw(payload.get("raw"))
+  return (ts, topic, node_id, name, raw) if raw else None
 
-  decoded_packets, decoder_error = _decode_group_text_payloads(raw_hex_values, channel_key)
-  if raw_hex_values and decoder_error:
+
+def _decode_batteryinfo_entries(
+  rows: list[_BatteryRow], channel_key: str,
+) -> tuple[list[Dict[str, Any]], str]:
+  decoded_packets, decoder_error = _decode_group_text_payloads([row[4] for row in rows], channel_key)
+  if decoder_error:
     return [], decoder_error
 
   entries = []
   seen: Set[str] = set()
-  for ts, topic, node_id, packet_name, payload_json_text in rows:
-    if not payload_json_text:
-      continue
-    try:
-      payload_json = json.loads(payload_json_text)
-    except json.JSONDecodeError:
-      continue
-    if not isinstance(payload_json, dict):
-      continue
-    if str(payload_json.get("packet_type") or "").strip() != "5":
-      continue
-    raw_hex = str(payload_json.get("raw") or "").strip().upper()
+  for ts, topic, node_id, packet_name, raw_hex in rows:
+    # JSON permits unpaired surrogate escapes, but SQLite binds UTF-8 text.
+    topic, node_id, packet_name = (packet_writer.sqlite_text(value)
+                                   for value in (topic, node_id, packet_name))
     decoded = decoded_packets.get(raw_hex)
     if not decoded:
       continue
@@ -1953,11 +2191,15 @@ def _decode_batteryinfo_entries(
   return entries, ""
 
 
-def _persist_batteryinfo_entries(entries: list[Dict[str, Any]], key_fingerprint: str) -> None:
+def _persist_batteryinfo_entries(
+  entries: list[Dict[str, Any]], key_fingerprint: str, *, replace_stale: bool = False,
+) -> bool:
   if packet_db is None or not entries:
-    return
-  with packet_db_lock:
-    packet_db.executemany(
+    return False
+  with packet_db_lock, packet_db:
+    if replace_stale:
+      packet_db.execute("DELETE FROM batteryinfo_events WHERE key_fingerprint <> ?", (key_fingerprint,))
+    cursor = packet_db.executemany(
       """
       INSERT OR IGNORE INTO batteryinfo_events (
         ts, dedupe_key, sender_timestamp, node_id, packet_name, sender_name,
@@ -1988,33 +2230,52 @@ def _persist_batteryinfo_entries(entries: list[Dict[str, Any]], key_fingerprint:
         for entry in entries
       ],
     )
-    packet_db.commit()
+  return cursor.rowcount > 0
 
 
 def _backfill_batteryinfo_events_from_packets(channel_key: str) -> str:
   if packet_db is None:
     return ""
   cutoff = time.time() - max(0, BATTERYINFO_RETENTION_SECONDS)
+  fingerprint = _batteryinfo_key_fingerprint(channel_key)
   with packet_db_lock:
-    rows = packet_db.execute(
+    replacing = packet_db.execute(
+      "SELECT 1 FROM batteryinfo_events WHERE key_fingerprint <> ? LIMIT 1", (fingerprint,)
+    ).fetchone() is not None
+    cursor = packet_db.execute(
       """
       SELECT ts, topic, node_id, name, payload_json
       FROM packets
       WHERE ts >= ?
         AND topic LIKE '%/packets'
-        AND payload_json IS NOT NULL
-        AND payload_json != ''
-        AND payload_json LIKE '%"packet_type":"5"%'
-      ORDER BY ts ASC
+        AND CASE WHEN json_valid(payload_json)
+                 THEN json_extract(payload_json, '$.packet_type') IN ('5', 5) END
+      ORDER BY ts ASC, id ASC
       """,
       (cutoff,),
-    ).fetchall()
-  if not rows:
-    return ""
-  entries, decoder_error = _decode_batteryinfo_entries(rows, channel_key)
-  if decoder_error:
-    return decoder_error
-  _persist_batteryinfo_entries(entries, _batteryinfo_key_fingerprint(channel_key))
+    )
+  # Stream retained candidates without holding the DB lock during Node I/O.
+  # Only key rotation needs staging: replace old reports atomically on success.
+  staged = []
+  try:
+    while True:
+      with packet_db_lock:
+        rows = cursor.fetchmany(500)
+      if not rows:
+        break
+      candidates = [row for values in rows if (row := _batteryinfo_row(*values))]
+      entries, decoder_error = _decode_batteryinfo_entries(candidates, channel_key)
+      if decoder_error:
+        return decoder_error
+      if replacing:
+        staged.extend(entries)
+      else:
+        _persist_batteryinfo_entries(entries, fingerprint)
+  finally:
+    with packet_db_lock:
+      cursor.close()
+  if replacing:
+    _persist_batteryinfo_entries(staged, fingerprint, replace_stale=True)
   return ""
 
 
@@ -2026,28 +2287,19 @@ def _load_batteryinfo_events() -> None:
   channel_key = _parse_channel_secret(BATTERYINFO_CHANNEL_KEY)
   if channel_key is None:
     return
-  fingerprint = _batteryinfo_key_fingerprint(channel_key)
-  with packet_db_lock:
-    total_count = packet_db.execute(
-      "SELECT COUNT(*) FROM batteryinfo_events"
-    ).fetchone()[0]
-    matching_count = packet_db.execute(
-      "SELECT COUNT(*) FROM batteryinfo_events WHERE key_fingerprint = ?",
-      (fingerprint,),
-    ).fetchone()[0]
-  if total_count == 0:
-    error = _backfill_batteryinfo_events_from_packets(channel_key)
-    if error:
-      print(f"[mqtt-dashboard] batteryinfo backfill failed: {error}")
-    return
-  if matching_count == total_count:
-    return
-  with packet_db_lock:
-    packet_db.execute("DELETE FROM batteryinfo_events")
-    packet_db.commit()
+  # Existing reports do not imply complete coverage (disabled intervals,
+  # decoder outages, or older versions missing the writer's JSON format).
   error = _backfill_batteryinfo_events_from_packets(channel_key)
   if error:
-    print(f"[mqtt-dashboard] batteryinfo rebuild failed: {error}")
+    print(f"[mqtt-dashboard] batteryinfo backfill failed: {error}")
+
+
+def _process_batteryinfo_batch(rows: list[_BatteryRow], channel_key: str) -> None:
+  entries, decoder_error = _decode_batteryinfo_entries(rows, channel_key)
+  if decoder_error:
+    raise RuntimeError("Battery decoder did not complete the batch")
+  if _persist_batteryinfo_entries(entries, _batteryinfo_key_fingerprint(channel_key)):
+    _queue_broadcast({"type": "battery_update"})
 
 
 def _record_batteryinfo_event(
@@ -2063,20 +2315,17 @@ def _record_batteryinfo_event(
   channel_key = _parse_channel_secret(BATTERYINFO_CHANNEL_KEY)
   if channel_key is None:
     return
-  payload_json = payload_info.get("json")
-  if not isinstance(payload_json, dict):
+  payload = payload_info.get("json")
+  if not isinstance(payload, dict):
     return
-  if str(payload_json.get("packet_type") or "").strip() != "5":
+  row = _batteryinfo_row(ts, topic, node.node_id, node.name, payload)
+  if row is None:
     return
-  payload_json_text = json.dumps(payload_json, ensure_ascii=True)
-  entries, decoder_error = _decode_batteryinfo_entries(
-    [(ts, topic, node.node_id, node.name, payload_json_text)],
-    channel_key,
-  )
-  if decoder_error:
-    print(f"[mqtt-dashboard] batteryinfo live decode failed: {decoder_error}")
-    return
-  _persist_batteryinfo_entries(entries, _batteryinfo_key_fingerprint(channel_key))
+  decoder = _decoder
+  if decoder is None:
+    _process_batteryinfo_batch([row], channel_key)
+  else:
+    decoder.submit(row)
 
 
 def _fetch_batteryinfo(now: Optional[float] = None) -> Dict[str, Any]:
@@ -2123,10 +2372,10 @@ def _fetch_batteryinfo(now: Optional[float] = None) -> Dict[str, Any]:
         pressure_hpa,
         altitude_m
       FROM batteryinfo_events
-      WHERE ts >= ?
+      WHERE ts >= ? AND key_fingerprint = ?
       ORDER BY ts ASC
       """,
-      (cutoff,),
+      (cutoff, _batteryinfo_key_fingerprint(secret)),
     ).fetchall()
 
   entries = []
@@ -2205,12 +2454,9 @@ def _fetch_batteryinfo(now: Optional[float] = None) -> Dict[str, Any]:
 
 
 def _build_stats(now: float) -> Dict[str, Any]:
+  _expire_activity(now)
   with state_lock:
-    online_count = sum(
-      1
-      for node in nodes.values()
-      if node.last_seen and (now - node.last_seen) <= MQTT_ONLINE_SECONDS
-    )
+    online_count = len(_online)
     messages_per_min = 0.0
     if STATS_WINDOW_SECONDS > 0:
       messages_per_min = len(message_times) * (60.0 / STATS_WINDOW_SECONDS)
@@ -2227,6 +2473,7 @@ def _build_stats(now: float) -> Dict[str, Any]:
 
 def _build_snapshot(include_traffic: bool = True) -> Dict[str, Any]:
   now = time.time()
+  stats = _build_stats(now)
   with state_lock:
     nodes_list = [node.to_dict(now) for node in nodes.values()]
     sys_copy = dict(sys_topics)
@@ -2235,7 +2482,7 @@ def _build_snapshot(include_traffic: bool = True) -> Dict[str, Any]:
     "broker": broker_copy,
     "nodes": nodes_list,
     "sys_topics": sys_copy,
-    "stats": _build_stats(now),
+    "stats": stats,
     "neighbors": _build_neighbors_topology(),
   }
   if include_traffic:
@@ -2244,16 +2491,25 @@ def _build_snapshot(include_traffic: bool = True) -> Dict[str, Any]:
 
 
 def _queue_broadcast(message: Dict[str, Any]) -> None:
-  if not _has_ws_clients():
-    return
-  loop = getattr(app.state, "loop", None)
-  if loop and loop.is_running():
-    loop.call_soon_threadsafe(broadcast_queue.put_nowait, message)
+  delivery.publish(message)
 
 
 def _has_ws_clients() -> bool:
-  with state_lock:
-    return ws_client_count > 0
+  return delivery.interested()
+
+
+def _notify_topology(observer_id):
+  if delivery.interested(legacy=True):
+    _queue_broadcast({"type": "neighbors_update", "neighbors": _build_neighbors_topology()})
+  if delivery.interested("neighbors_delta"):
+    with state_lock:
+      row = neighbor_snapshots.get(observer_id)
+      touched = {observer_id}
+      if row:
+        touched.update(n["pubkey"] for n in row["neighbors"])
+      names = {key: name_cache[key] for key in touched if key in name_cache}
+    _queue_broadcast({"type": "neighbors_delta", "names": names,
+                      "upsert": [row] if row else [], "removed": [] if row else [observer_id]})
 
 
 def _ensure_neighbor_snapshots_table() -> None:
@@ -2270,10 +2526,11 @@ def _ensure_neighbor_snapshots_table() -> None:
       )
       """
     )
+    neighbor_history.initialize(packet_db)
     packet_db.commit()
 
 
-def _store_neighbor_snapshot(snapshot: Dict[str, Any]) -> bool:
+def _store_neighbor_snapshot(snapshot: Dict[str, Any], *, retained: bool = False) -> bool:
   observer_id = snapshot["observer_id"]
   with state_lock:
     existing = neighbor_snapshots.get(observer_id)
@@ -2285,42 +2542,49 @@ def _store_neighbor_snapshot(snapshot: Dict[str, Any]) -> bool:
     snapshot_time = float(snapshot.get("reported_at") or snapshot.get("received_at") or 0.0)
     if existing_time > snapshot_time:
       return False
+  # MQTT ingest serializes replacements. Publish to memory only after commit;
+  # never hold state_lock while waiting for the shared connection.
+  if packet_db is not None:
+    payload_json = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"))
+    rows = neighbor_history.observations(existing, snapshot, retained=retained)
+    with packet_db_lock, packet_db:
+      packet_db.execute(
+        """
+        INSERT INTO neighbor_snapshots (observer_id, received_at, topic, payload_json)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(observer_id) DO UPDATE SET
+          received_at = excluded.received_at,
+          topic = excluded.topic,
+          payload_json = excluded.payload_json
+        """,
+        (
+          observer_id,
+          float(snapshot.get("received_at") or 0.0),
+          snapshot.get("topic") or "",
+          payload_json,
+        ),
+      )
+      neighbor_history.append(packet_db, rows)
+  with state_lock:
     neighbor_snapshots[observer_id] = snapshot
-  if packet_db is None:
-    return True
-  payload_json = json.dumps(snapshot, ensure_ascii=True, separators=(",", ":"))
-  with packet_db_lock:
-    packet_db.execute(
-      """
-      INSERT INTO neighbor_snapshots (observer_id, received_at, topic, payload_json)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(observer_id) DO UPDATE SET
-        received_at = excluded.received_at,
-        topic = excluded.topic,
-        payload_json = excluded.payload_json
-      """,
-      (
-        observer_id,
-        float(snapshot.get("received_at") or 0.0),
-        snapshot.get("topic") or "",
-        payload_json,
-      ),
-    )
-    packet_db.commit()
   return True
 
 
 def _delete_neighbor_snapshot(observer_id: str) -> bool:
   with state_lock:
-    removed = neighbor_snapshots.pop(observer_id, None) is not None
+    previous = neighbor_snapshots.get(observer_id)
+  removed = previous is not None
   if packet_db is not None:
-    with packet_db_lock:
+    rows = neighbor_history.observations(previous, None)
+    with packet_db_lock, packet_db:
       cursor = packet_db.execute(
         "DELETE FROM neighbor_snapshots WHERE observer_id = ?",
         (observer_id,),
       )
-      packet_db.commit()
+      neighbor_history.append(packet_db, rows)
       removed = removed or cursor.rowcount > 0
+  with state_lock:
+    neighbor_snapshots.pop(observer_id, None)
   return removed
 
 
@@ -2464,6 +2728,38 @@ def _close_packet_db() -> None:
     packet_db = None
 
 
+_writer = None
+
+
+def _start_writer() -> None:
+  global _writer
+  if packet_db is not None and _writer is None:
+    _writer = packet_writer.PacketWriter(
+      packet_db, packet_db_lock, PACKET_RETENTION_SECONDS, BATTERYINFO_RETENTION_SECONDS,
+    )
+
+
+def _stop_writer(timeout: float = 30.0) -> None:
+  """Call after producers stop and before closing SQLite, without holding packet_db_lock."""
+  global _writer
+  if _writer is not None:
+    _writer.stop(timeout)
+    _writer = None
+
+
+def _flush_writer(timeout: float = 5.0) -> bool:
+  """Wait for rows submitted so far. Never call with packet_db_lock held."""
+  writer = _writer
+  return writer is None or writer.flush(timeout)
+
+
+def _writer_health() -> Dict[str, Any]:
+  writer = _writer
+  if writer is None:
+    return {"running": False, "healthy": packet_db is None, "queue_depth": 0, "queue_capacity": 0}
+  return writer.health()
+
+
 def _save_packet(topic: str, payload_info: Dict[str, Any], node: NodeState) -> None:
   global last_packet_purge
   if packet_db is None or PACKET_RETENTION_SECONDS <= 0:
@@ -2474,29 +2770,16 @@ def _save_packet(topic: str, payload_info: Dict[str, Any], node: NodeState) -> N
   payload_json_text = ""
   if payload_json is not None:
     payload_json_text = json.dumps(payload_json, ensure_ascii=True)
+  values = (now, topic, node.node_id, node.name, node.role, payload_text, payload_json_text)
+  writer = _writer
+  if writer is not None:
+    writer.submit(packet_writer.PACKET, values)
+    return
   with packet_db_lock:
-    packet_db.execute(
-      """
-      INSERT INTO packets (ts, topic, node_id, name, role, payload_text, payload_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      """,
-      (
-        now,
-        topic,
-        node.node_id,
-        node.name,
-        node.role,
-        payload_text,
-        payload_json_text,
-      ),
+    last_packet_purge = packet_writer.write_sync(
+      packet_db, (packet_writer.PACKET, values), PACKET_RETENTION_SECONDS,
+      BATTERYINFO_RETENTION_SECONDS, last_packet_purge,
     )
-    if now - last_packet_purge >= 60:
-      cutoff = now - PACKET_RETENTION_SECONDS
-      packet_db.execute("DELETE FROM packets WHERE ts < ?", (cutoff,))
-      packet_db.execute("DELETE FROM traffic_events WHERE ts < ?", (cutoff,))
-      packet_db.execute("DELETE FROM batteryinfo_events WHERE ts < ?", (cutoff,))
-      last_packet_purge = now
-    packet_db.commit()
 
 
 def _fetch_packets(limit: int, node_id: Optional[str]) -> Dict[str, Any]:
@@ -2591,27 +2874,53 @@ def _fetch_traffic_packets(start: float, end: float, limit: int) -> Dict[str, An
   }
 
 
+def _collect_updates(tick, heartbeat):
+  with ingest_gate:
+    if tick:
+      now = time.time()
+      _expire_advert_roles(now)
+      if delivery.interested("stats_update"):
+        delivery.publish({"type": "stats_update", "stats": _build_stats(now)})
+      else:
+        _expire_activity(now)
+    if heartbeat:
+      delivery.publish({"type": "heartbeat"})
+    return delivery.collect(lambda: _build_traffic(time.time(), include_history=False))
+
+
 async def _broadcast_worker() -> None:
-  while True:
-    message = await broadcast_queue.get()
-    if message is None:
+  next_tick = time.monotonic() + 1
+  next_heartbeat = time.monotonic() + 10
+  while not app.state.stopping.is_set():
+    try:
+      await asyncio.wait_for(app.state.stopping.wait(), timeout=delivery.interval)
       return
-    dead = []
-    for ws in list(ws_clients):
-      try:
-        await ws.send_json(message)
-      except Exception:
-        dead.append(ws)
-    for ws in dead:
-      ws_clients.discard(ws)
+    except TimeoutError:
+      pass
+    now = time.monotonic()
+    tick = now >= next_tick
+    heartbeat = now >= next_heartbeat
+    if tick:
+      next_tick = now + 1
+    if heartbeat:
+      next_heartbeat = now + 10
+    if tick or _has_ws_clients():
+      batches = await asyncio.to_thread(_collect_updates, tick, heartbeat)
+      delivery.distribute(batches)
 
 
 def mqtt_on_connect(client, userdata, flags, reason_code, properties=None):
   now = time.time()
-  with state_lock:
-    broker_state["connected"] = True
-    broker_state["last_connect"] = now
-    broker_state["last_error"] = ""
+  failed = getattr(reason_code, "is_failure", reason_code not in (None, 0))
+  with ingest_gate:
+    with state_lock:
+      broker_state["connected"] = not failed
+      if not failed:
+        broker_state["last_connect"] = now
+      broker_state["last_error"] = "Connection refused" if failed else ""
+    _queue_broadcast({"type": "broker_status", "broker": dict(broker_state)})
+  if failed:
+    return
   # Subscribe to every topic in MQTT_TOPICS. This allows multiple topics to be
   # specified using a comma-separated string in MQTT_TOPIC_RAW.
   for _topic in MQTT_TOPICS:
@@ -2619,20 +2928,32 @@ def mqtt_on_connect(client, userdata, flags, reason_code, properties=None):
       client.subscribe(_topic, qos=0)
   if SYS_TOPICS_ENABLED and MQTT_SYS_TOPIC:
     client.subscribe(MQTT_SYS_TOPIC, qos=0)
-  _queue_broadcast({"type": "broker_status", "broker": dict(broker_state)})
 
 
 def mqtt_on_disconnect(client, userdata, disconnect_flags=None, reason_code=None, properties=None):
   now = time.time()
   error = reason_code if reason_code is not None else disconnect_flags
-  with state_lock:
-    broker_state["connected"] = False
-    broker_state["last_disconnect"] = now
-    broker_state["last_error"] = str(error) if error is not None else ""
-  _queue_broadcast({"type": "broker_status", "broker": dict(broker_state)})
+  with ingest_gate:
+    with state_lock:
+      broker_state["connected"] = False
+      broker_state["last_disconnect"] = now
+      broker_state["last_error"] = str(error) if error is not None else ""
+    _queue_broadcast({"type": "broker_status", "broker": dict(broker_state)})
 
 
 def mqtt_on_message(client, userdata, msg: mqtt.MQTTMessage):
+  # Exceptions escaping a callback can terminate Paho's network thread.
+  global callback_errors, last_rx_at
+  last_rx_at = time.time()
+  try:
+    with ingest_gate:
+      _ingest(msg)
+  except Exception as exc:
+    callback_errors += 1
+    print(f"[mqtt-dashboard] MQTT callback failed: {type(exc).__name__}", flush=True)
+
+
+def _ingest(msg: mqtt.MQTTMessage):
   payload_info = _decode_payload(msg.payload)
   topic = msg.topic
   should_broadcast = _has_ws_clients()
@@ -2659,19 +2980,19 @@ def mqtt_on_message(client, userdata, msg: mqtt.MQTTMessage):
   if tombstone_observer_id and not msg.payload:
     neighbor_updated = _delete_neighbor_snapshot(tombstone_observer_id)
     if should_broadcast and neighbor_updated:
-      _queue_broadcast(
-        {
-          "type": "neighbors_update",
-          "neighbors": _build_neighbors_topology(),
-        }
-      )
+      _notify_topology(tombstone_observer_id)
     return
 
   neighbor_snapshot = _normalize_neighbors_snapshot(topic, payload_info.get("json"), now)
-  neighbor_updated = bool(neighbor_snapshot and _store_neighbor_snapshot(neighbor_snapshot))
+  neighbor_updated = bool(neighbor_snapshot and _store_neighbor_snapshot(
+    neighbor_snapshot, retained=bool(getattr(msg, "retain", False)),
+  ))
 
   packet_event = _extract_packet_event(topic, payload_info)
+  evidence = traffic_insights.signed_advert_role(payload_info.get("json")) if packet_event else None
+  changed = _remember_advert(evidence, now) if evidence else None
   node = _update_node(topic, payload_info)
+  _publish_role_changes(changed, now)
   _record_message()
   _save_packet(topic, payload_info, node)
   unique_packet_event = _record_traffic_event(packet_event)
@@ -2679,31 +3000,16 @@ def mqtt_on_message(client, userdata, msg: mqtt.MQTTMessage):
     _record_batteryinfo_event(topic, payload_info, node, now)
   if not should_broadcast:
     return
-  traffic_summary = None
-  if unique_packet_event:
-    traffic_summary = _build_traffic(now, include_history=False)
-  _queue_broadcast(
-    {
-      "type": "node_update",
-      "node": node.to_dict(now),
-      "stats": _build_stats(now),
-    }
-  )
-  if unique_packet_event and traffic_summary is not None:
-    _queue_broadcast(
-      {
-        "type": "traffic_update",
-        "event": unique_packet_event,
-        "traffic": traffic_summary,
-      }
-    )
+  if delivery.interested("node_update"):
+    _queue_broadcast({"type": "node_update", "node": node.to_dict(now),
+                      "stats": _build_stats(now)})
+  if unique_packet_event and delivery.interested("traffic_update"):
+    update = {"type": "traffic_update", "event": unique_packet_event}
+    if delivery.interested(legacy=True):
+      update["traffic"] = _build_traffic(now, include_history=False)
+    _queue_broadcast(update)
   if neighbor_updated:
-    _queue_broadcast(
-      {
-        "type": "neighbors_update",
-        "neighbors": _build_neighbors_topology(),
-      }
-    )
+    _notify_topology(neighbor_snapshot["observer_id"])
 
 
 def _load_role_overrides() -> Dict[str, str]:
@@ -2722,9 +3028,9 @@ def _load_role_overrides() -> Dict[str, str]:
   for key, value in raw.items():
     if not key:
       continue
-    role = _normalize_role(value)
+    role = _normalize_role(value, override=True)
     if role:
-      overrides[str(key).strip()] = role
+      overrides[_normalize_pubkey(key) or str(key).strip()] = role
   return overrides
 
 
@@ -2775,32 +3081,51 @@ def stop_mqtt() -> None:
   if mqtt_client is None:
     return
   try:
-    mqtt_client.loop_stop()
-    mqtt_client.disconnect()
+    # Do not acquire ingest_gate here: the active callback can be waiting on
+    # backpressure. Allow it to finish, then drain both workers in lifespan.
+    if _writer is not None:
+      _writer.release_producer()
+    if _decoder is not None:
+      with _decoder.condition:
+        _decoder.closing = True
+        _decoder.condition.notify_all()
+    mqtt_client.on_message = None
+    try:
+      mqtt_client.disconnect()
+    finally:
+      mqtt_client.loop_stop()
   finally:
     mqtt_client = None
 
 
-@app.on_event("startup")
-async def on_startup():
-  print(f"[mqtt-dashboard] Starting {APP_VERSION}", flush=True)
-  app.state.loop = asyncio.get_running_loop()
-  app.state.broadcast_task = asyncio.create_task(_broadcast_worker())
-  global role_overrides
-  role_overrides = _load_role_overrides()
-  _init_packet_db()
-  _load_name_cache()
-  _load_neighbor_snapshots()
-  _load_traffic_events()
-  _load_batteryinfo_events()
-  start_mqtt()
+async def _stop_broadcast():
+  app.state.stopping.set()
+  await app.state.broadcast_task
 
 
-@app.on_event("shutdown")
-async def on_shutdown():
-  stop_mqtt()
-  _close_packet_db()
-  await broadcast_queue.put(None)
+@app.get("/health")
+def health() -> JSONResponse:
+  client = mqtt_client
+  thread = getattr(client, "_thread", None)
+  alive = bool(thread and thread.is_alive())
+  connected = bool(client and client.is_connected())
+  task = getattr(app.state, "broadcast_task", None)
+  running = bool(task and not task.done())
+  writer = _writer_health()
+  decoder = _decoder_health()
+  index = getattr(app.state, "insights", None)
+  index_health = index.health() if index else {"enabled": False}
+  ready = (connected and alive and running and writer["healthy"] and decoder["healthy"]
+           and (not index or (index_health["running"] and not index_health["last_error"])))
+  return JSONResponse(status_code=200 if ready else 503, content={
+    "status": "ok" if ready else "degraded",
+    "version": APP_VERSION,
+    "uptime_seconds": int(time.monotonic() - started_at),
+    "mqtt": {"connected": connected, "network_loop_alive": alive,
+             "last_rx_at": last_rx_at, "callback_errors_total": callback_errors},
+    "broadcaster": {"task_running": running, **delivery.health()},
+    "writer": writer, "decoder": decoder, "traffic_index": index_health,
+  })
 
 
 @app.middleware("http")
@@ -2809,6 +3134,54 @@ async def api_token_middleware(request: Request, call_next):
     if not _is_api_authorized(request.headers, request.query_params):
       return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
   return await call_next(request)
+
+
+def _app_shortcuts():
+  pages = [("Dashboard", "/"), ("Traffic", "/traffic"), ("Neighbors", "/neighbors")]
+  if BATTERYINFO_ENABLED:
+    pages.append(("Battery", "/batteryinfo"))
+  return [{"name": name, "url": path} for name, path in pages]
+
+
+@app.get("/pwa-icons/{name}", include_in_schema=False)
+async def install_icon(name: str) -> Response:
+  if name not in pwa_icons.VARIANTS:
+    raise HTTPException(404)
+  png = await app.state.icons.get(name, DASH_LOGO_URL, STATIC_DIR)
+  headers = {"Cache-Control": "no-store"}
+  if not png:
+    return FileResponse(pwa_icons.BUNDLED / name, media_type="image/png", headers=headers)
+  return Response(png, media_type="image/png", headers=headers)
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def manifest() -> JSONResponse:
+  name = DASH_TITLE.strip() or "MQTT Observatory"
+  return JSONResponse({
+    "id": "/", "start_url": "/", "scope": "/", "display": "standalone",
+    "name": name, "short_name": name, "description": DASH_DESCRIPTION,
+    "theme_color": "#09111b", "background_color": "#09111b",
+    "shortcuts": _app_shortcuts(),
+    "icons": [
+      {"src": pwa_icons.icon_url(filename, DASH_LOGO_URL, APP_VERSION), "sizes": f"{size}x{size}",
+       "type": "image/png", "purpose": purpose}
+      for filename, (size, purpose) in pwa_icons.MANIFEST.items()
+    ],
+  }, media_type="application/manifest+json", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker() -> Response:
+  # Bundle the static fallback with its worker so upgrades are atomic and
+  # offline use never requires fetching or storing any dashboard responses.
+  pages = [page["url"] for page in _app_shortcuts()]
+  offline = _load_html_template(os.path.join(STATIC_DIR, "pwa", "offline.html"))
+  worker = _load_html_template(os.path.join(STATIC_DIR, "sw.js"))
+  return Response(
+    f"// Dashboard {APP_VERSION}\nconst pages = {json.dumps(pages)};\n"
+    f"const offline = {json.dumps(offline)};\n{worker}",
+    media_type="text/javascript", headers={"Cache-Control": "no-store"},
+  )
 
 
 @app.get("/")
@@ -2826,8 +3199,20 @@ async def neighbors(request: Request) -> HTMLResponse:
   return HTMLResponse(_render_neighbors_html(str(request.url)))
 
 
+@app.get("/neighbors/history")
+def neighbors_history(
+  node: Optional[str] = Query(None, pattern="^[0-9a-fA-F]{64}$"),
+  peer: Optional[str] = Query(None, pattern="^[0-9a-fA-F]{64}$"),
+  limit: int = Query(neighbor_history.MAX_EVENTS, ge=1, le=neighbor_history.MAX_EVENTS),
+) -> JSONResponse:
+  if peer and not node:
+    raise HTTPException(status_code=422, detail="A peer requires an observing node")
+  return JSONResponse(neighbor_history.history(packet_db, packet_db_lock, node, peer, limit),
+                      headers={"Cache-Control": "no-store"})
+
+
 @app.get("/neighbors/data")
-async def neighbors_data() -> JSONResponse:
+def neighbors_data() -> JSONResponse:
   return JSONResponse(_build_neighbors_topology())
 
 
@@ -2839,32 +3224,51 @@ async def batteryinfo(request: Request) -> HTMLResponse:
 
 
 @app.get("/batteryinfo/data")
-async def batteryinfo_data() -> JSONResponse:
+def batteryinfo_data() -> JSONResponse:
   if not BATTERYINFO_ENABLED:
     raise HTTPException(status_code=404, detail="Not Found")
   return JSONResponse(_fetch_batteryinfo())
 
 
 @app.get("/snapshot")
-async def snapshot() -> JSONResponse:
+def snapshot() -> JSONResponse:
   return JSONResponse(_build_snapshot())
 
 
 @app.get("/stats")
-async def stats() -> JSONResponse:
+def stats() -> JSONResponse:
   return JSONResponse(_build_stats(time.time()))
 
 
 @app.get("/packets")
-async def packets(
+def packets(
   limit: int = Query(100, ge=1, le=1000),
   node_id: Optional[str] = Query(None),
 ) -> JSONResponse:
   return JSONResponse(_fetch_packets(limit, node_id))
 
 
+@app.get("/traffic/window")
+def traffic_window(seconds: int = Query(0, ge=0, le=86400)) -> JSONResponse:
+  index = getattr(app.state, "insights", None)
+  return JSONResponse(traffic_insights.window(index, seconds, _build_bursts),
+                      headers={"Cache-Control": "no-store"})
+
+
+@app.get("/traffic/interval")
+def traffic_interval(
+  start: float = Query(..., ge=0), end: float = Query(..., ge=0),
+  limit: int = Query(50, ge=1, le=TRAFFIC_DRILLDOWN_LIMIT),
+  before: Optional[int] = Query(None, ge=1, le=9223372036854775807),
+  through: Optional[int] = Query(None, ge=0, le=9223372036854775807),
+) -> JSONResponse:
+  index = getattr(app.state, "insights", None)
+  return JSONResponse(traffic_insights.interval(index, start, end, limit, before, through),
+                      headers={"Cache-Control": "no-store"})
+
+
 @app.get("/traffic/packets")
-async def traffic_packets(
+def traffic_packets(
   start: float = Query(..., ge=0),
   end: float = Query(..., ge=0),
   limit: int = Query(80, ge=1, le=TRAFFIC_DRILLDOWN_LIMIT),
@@ -2872,19 +3276,67 @@ async def traffic_packets(
   return JSONResponse(_fetch_traffic_packets(start, end, limit))
 
 
+def _subscribe(viewer, requested_page):
+  with ingest_gate:
+    page = viewer.page
+    if page is None:
+      snapshot = _build_snapshot(include_traffic=requested_page not in {"dashboard", "neighbors"})
+    else:
+      now = time.time()
+      snapshot = {"broker": dict(broker_state), "revision": 0}
+      if page == "dashboard":
+        snapshot["stats"] = _build_stats(now)
+        with state_lock:
+          snapshot["nodes"] = [node.to_dict(now) for node in nodes.values()]
+          snapshot["sys_topics"] = dict(sys_topics)
+      elif page == "traffic":
+        snapshot["traffic"] = _build_traffic(now)
+      elif page == "neighbors":
+        snapshot["neighbors"] = _build_neighbors_topology()
+    delivery.activate(viewer)
+  return {"type": "snapshot", **snapshot}
+
+
+async def _watch_disconnect(ws):
+  while True:
+    if (await ws.receive())["type"] == "websocket.disconnect":
+      return
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
-  global ws_client_count
+  requested = ws.query_params.get("page")
+  scoped = ws.query_params.get("stream") == "2" and requested in PAGES
+  if scoped and requested == "battery" and not BATTERYINFO_ENABLED:
+    await ws.close(code=1008)
+    return
+  viewer = Viewer(requested if scoped else None)
   await ws.accept()
-  with state_lock:
-    ws_clients.add(ws)
-    ws_client_count = len(ws_clients)
-  include_traffic = ws.query_params.get("page") not in {"dashboard", "neighbors"}
-  await ws.send_json({"type": "snapshot", **_build_snapshot(include_traffic=include_traffic)})
   try:
-    while True:
-      await ws.receive_text()
-  except WebSocketDisconnect:
-    with state_lock:
-      ws_clients.discard(ws)
-      ws_client_count = len(ws_clients)
+    snapshot = await asyncio.to_thread(_subscribe, viewer, requested)
+    async with asyncio.timeout(delivery.timeout):
+      await ws.send_json(snapshot)
+    # Both tasks belong to the ASGI cancellation scope. A peer disconnect
+    # cancels even a blocked send, and a send timeout closes the receiver.
+    async with anyio.create_task_group() as group:
+      async def send_updates():
+        try:
+          await delivery.sender(ws, viewer)
+        except (WebSocketDisconnect, OSError, TimeoutError):
+          pass
+        finally:
+          group.cancel_scope.cancel()
+
+      group.start_soon(send_updates)
+      await _watch_disconnect(ws)
+      group.cancel_scope.cancel()
+      return
+  except (WebSocketDisconnect, OSError, TimeoutError):
+    pass
+  finally:
+    delivery.remove(viewer)
+  try:
+    async with asyncio.timeout(1):
+      await ws.close(code=1013)
+  except (WebSocketDisconnect, OSError, TimeoutError, RuntimeError):
+    pass

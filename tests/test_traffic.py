@@ -196,6 +196,8 @@ def test_load_traffic_events_backfills_from_packets(monkeypatch, tmp_path):
 
 
 def test_public_traffic_packets_endpoint_returns_deduped_redacted_rows(monkeypatch, tmp_path):
+  # Keep the drilldown fixture inside the live writer's retention window.
+  base = int(dashboard_app.time.time()) - 30
   db_path = tmp_path / "traffic-public.db"
   original_path = dashboard_app.PACKET_DB_PATH
   original_db = dashboard_app.packet_db
@@ -221,15 +223,16 @@ def test_public_traffic_packets_endpoint_returns_deduped_redacted_rows(monkeypat
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
         [
-          (100.0, "meshcore/BOS/node-a/packets", "node-a", "Alpha", None, packet_json, packet_json),
-          (101.0, "meshcore/BOS/node-a/packets", "node-a", "Alpha", None, packet_json, packet_json),
-          (102.0, "meshcore/BOS/node-b/packets", "node-b", "Bravo", None, other_json, other_json),
+          (base, "meshcore/BOS/node-a/packets", "node-a", "Alpha", None, packet_json, packet_json),
+          (base + 1, "meshcore/BOS/node-a/packets", "node-a", "Alpha", None, packet_json, packet_json),
+          (base + 2, "meshcore/BOS/node-b/packets", "node-b", "Bravo", None, other_json, other_json),
         ],
       )
       dashboard_app.packet_db.commit()
 
+    dashboard_app._close_packet_db()
     with TestClient(dashboard_app.app) as client:
-      response = client.get("/traffic/packets?start=99&end=103&limit=10")
+      response = client.get(f"/traffic/packets?start={base - 1}&end={base + 3}&limit=10")
       assert response.status_code == 200
       payload = response.json()
     assert payload["enabled"] is True
@@ -241,3 +244,17 @@ def test_public_traffic_packets_endpoint_returns_deduped_redacted_rows(monkeypat
     dashboard_app._close_packet_db()
     dashboard_app.packet_db = original_db
     dashboard_app.PACKET_DB_PATH = original_path
+
+
+def test_history_includes_current_and_oldest_partial_bins(client, monkeypatch):
+  monkeypatch.setattr(dashboard_app, "TRAFFIC_HISTORY_SECONDS", 7200)
+  for i, ts in enumerate([82801.9, 82802.25, 90001.75]):
+    dashboard_app._record_traffic_event({"ts": ts, "route": "flood", "payload": "trace",
+                                         "dedupe_key": str(i)})
+  result = dashboard_app._build_traffic(90002)
+  assert result["route_counts"]["flood"] == 2
+  assert result["history"][-1]["ts"] == 90000
+  assert result["history"][-1]["total"] == 1
+  assert result["history"][0]["ts"] == 82800
+  assert sum(b["total"] for b in result["history"]) == 2
+  assert sum(b["total"] for b in dashboard_app._build_traffic(90003)["history"]) == 1

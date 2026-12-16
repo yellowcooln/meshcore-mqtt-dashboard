@@ -1,14 +1,15 @@
-FROM node:24.22.3-trixie-slim AS node-dependencies
+FROM node:24.24.0-trixie-slim AS node-dependencies
 WORKDIR /dependencies
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --fund=false
 
-FROM python:3.15.2-slim-trixie
+FROM python:3.15.3-slim-trixie
 WORKDIR /app
 
 # Both official stages use Debian trixie/glibc. Keep npm build-only;
 # the battery decoder needs Node and its runtime libraries in production.
 RUN apt-get update \
+  && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends libstdc++6 libatomic1 \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=node-dependencies /usr/local/bin/node /usr/local/bin/node
@@ -17,11 +18,11 @@ COPY package.json package-lock.json ./
 RUN node --version \
   && node -e "require('@michaelhart/meshcore-decoder/dist/crypto/key-manager.js'); require('@michaelhart/meshcore-decoder/dist/decoder/payload-decoders/group-text.js')"
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip==26.3 \
-  && pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-build.txt ./
+RUN python -m pip install --no-cache-dir -r requirements-build.txt \
+  && python -m pip install --no-cache-dir -r requirements.txt
 
-COPY app.py /app/app.py
+COPY *.py /app/
 COPY scripts /app/scripts
 COPY static /app/static
 

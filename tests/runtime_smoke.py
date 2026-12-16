@@ -1,4 +1,4 @@
-"""Exercise the production image without pytest, HTTPX or cryptography.
+"""Exercise the production image without the test runner.
 
 Run inside the built image with a disposable /data mount and --network none.
 The encrypted packet is a generated test fixture, never a real radio message.
@@ -7,6 +7,7 @@ from contextlib import closing
 import importlib.metadata
 import json
 import os
+import re
 from pathlib import Path
 import platform
 import secrets
@@ -58,7 +59,9 @@ console.log(JSON.stringify({ raw, node: process.version }));
 
 def main():
   assert sys.version_info[:2] == (3, 15), "Expected the production Python 3.15 runtime"
-  for name in ("pytest", "httpx", "httpx2", "cryptography"):
+  # Beacon lookup and signed advert verification run in production.
+  assert importlib.metadata.version("httpx2") and importlib.metadata.version("cryptography")
+  for name in ("pytest", "httpx"):
     try:
       importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
@@ -72,6 +75,7 @@ def main():
     os.environ.update({
       "MQTT_HOST": "127.0.0.1", "MQTT_PORT": "1", "MQTT_TOPIC": "dependency-smoke/#",
       "SYS_TOPICS_ENABLED": "false", "PACKET_DB_PATH": str(data / "packets.db"),
+      "DASH_LOGO_URL": "/static/pwa/icon-512.png",
       "ROLE_OVERRIDES_FILE": str(data / "roles.json"), "DASH_API_TOKEN": token,
       "DASH_API_TOKEN_HEADER": "X-Dashboard-Token", "DASH_TITLE": "Dependency runtime smoke",
       "BATTERYINFO_ENABLED": "true", "BATTERYINFO_CHANNEL_KEY": "00112233445566778899aabbccddeeff",
@@ -80,12 +84,9 @@ def main():
     dashboard = importlib.import_module("app")
 
     dashboard._init_packet_db()
-    # Seed the compact historical format supported by the existing backfill.
-    # Live MQTT ingestion is exercised separately with the normal writer path.
-    packet = json.dumps(
-      {"packet_type": "5", "route": "F", "hash": "runtime-smoke", "raw": fixture["raw"]},
-      separators=(",", ":"),
-    )
+    # Use the normal packet writer's JSON spacing, not a special compact seed.
+    packet = json.dumps({"packet_type": "5", "route": "F", "hash": "runtime-smoke",
+                         "raw": fixture["raw"]})
     now = time.time() - 2
     with dashboard.packet_db_lock:
       dashboard.packet_db.executemany(
@@ -123,6 +124,13 @@ def main():
           # The dashboard exposes its version in startup logs, not in HTML.
           assert f"Starting {dashboard.APP_VERSION}" in log_path.read_text()
           assert "Dependency runtime smoke" in html
+          # A bundled input exercises the production image decoder without a network or mounts.
+          manifest = json.loads(request("/manifest.webmanifest", authorized=False))
+          icon = next(i for i in manifest["icons"] if i["purpose"] == "maskable" and i["sizes"] == "192x192")
+          touch, = re.findall(r'rel="apple-touch-icon" sizes="180x180" href="([^"]+)"', html)
+          for url, fallback in ((icon["src"], "maskable-192.png"), (touch, "apple-touch-icon.png")):
+            png = request(url, authorized=False)
+            assert png.startswith(b"\x89PNG\r\n\x1a\n") and png != request("/static/pwa/" + fallback, authorized=False)
           request("/traffic")
           request("/batteryinfo")
           for path in ("/snapshot", "/stats", "/packets"):

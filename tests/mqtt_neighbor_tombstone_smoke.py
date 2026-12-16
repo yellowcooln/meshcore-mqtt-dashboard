@@ -289,7 +289,8 @@ def seed_delete(args):
             m["node"].get("last_topic") == STATUS_TOPIC)
     require(topology_is(http(args, "/neighbors/data"), {B}),
             "Repeated deletion removed B or resurrected A")
-    # Packet persistence is synchronous before node_update in the actual app.
+    # The bounded SQLite writer commits independently of the WebSocket sender.
+    poll("status committed", lambda: database(args)["normal_status_packets"] >= 1, args.timeout)
     emit("repeated_delete_and_normal_ingest", database=check_database(args, normal_status=True))
   retained_replay(args)
 

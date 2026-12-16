@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
+const { once } = require('node:events');
 const { MeshCoreKeyStore } = require('@michaelhart/meshcore-decoder/dist/crypto/key-manager.js');
 const { GroupTextPayloadDecoder } = require('@michaelhart/meshcore-decoder/dist/decoder/payload-decoders/group-text.js');
 
 function normalizeRawHex(value) {
-  return String(value || '').trim().toUpperCase();
+  return typeof value === 'string' && value.length <= 2048 ? value.trim().toUpperCase() : '';
 }
 
 function extractGroupTextPayload(rawHex) {
@@ -53,39 +54,57 @@ function decodePacket(rawHex, keyStore) {
   }
 }
 
-function main() {
-  let input = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk) => {
-    input += chunk;
-  });
-  process.stdin.on('end', () => {
-    try {
-      const payload = JSON.parse(input || '{}');
-      const channelKey = String(payload.channelKey || '').trim().toLowerCase();
-      const rawHexes = Array.isArray(payload.rawHexes) ? payload.rawHexes : [];
-      if (!/^[0-9a-f]{32}$/.test(channelKey)) {
-        process.stdout.write(JSON.stringify({ results: {} }));
-        return;
-      }
-      const keyStore = new MeshCoreKeyStore({ channelSecrets: [channelKey] });
-      const results = {};
-      for (const value of rawHexes) {
-        const rawHex = normalizeRawHex(value);
-        if (!rawHex) {
-          continue;
-        }
-        const decoded = decodePacket(rawHex, keyStore);
-        if (decoded) {
-          results[rawHex] = decoded;
-        }
-      }
-      process.stdout.write(JSON.stringify({ results }));
-    } catch (error) {
-      process.stderr.write(String(error && error.message ? error.message : error));
-      process.exit(1);
-    }
-  });
+let currentKey;
+let keyStore;
+
+function decodeRequest(input) {
+  const payload = JSON.parse(input || '{}');
+  const channelKey = typeof payload?.channelKey === 'string' ? payload.channelKey.trim().toLowerCase() : '';
+  const results = {};
+  if (!/^[0-9a-f]{32}$/.test(channelKey) || !Array.isArray(payload.rawHexes)) {
+    return { results };
+  }
+  if (channelKey !== currentKey) {
+    keyStore = new MeshCoreKeyStore({ channelSecrets: [channelKey] });
+    currentKey = channelKey;
+  }
+  for (const value of payload.rawHexes) {
+    const rawHex = normalizeRawHex(value);
+    if (!rawHex) continue;
+    const decoded = decodePacket(rawHex, keyStore);
+    if (decoded) results[rawHex] = decoded;
+  }
+  return { results };
 }
 
-main();
+async function main() {
+  const worker = process.argv[2] === '--worker';
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) {
+    input += chunk;
+    // One request per line on the private worker pipe; one JSON document
+    // (including pretty-printed input) to EOF for the original CLI.
+    let end;
+    while (worker && (end = input.indexOf('\n')) !== -1) {
+      let response;
+      try {
+        response = decodeRequest(input.slice(0, end));
+      } catch {
+        response = { error: 'invalid_request' };
+      }
+      input = input.slice(end + 1);
+      if (!process.stdout.write(JSON.stringify(response) + '\n')) {
+        await once(process.stdout, 'drain');
+      }
+    }
+    if (input.length > 2 * 1024 * 1024) throw new Error('Request too large');
+  }
+  if (!worker) process.stdout.write(JSON.stringify(decodeRequest(input)));
+}
+
+main().catch(() => {
+  // Parser diagnostics can contain the channel secret or packet text.
+  process.stderr.write('Battery decoder failed\n');
+  process.exitCode = 1;
+});

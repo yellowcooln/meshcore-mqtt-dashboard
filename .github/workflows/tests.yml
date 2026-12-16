@@ -14,10 +14,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Read the production Python version
+        id: runtime
+        run: |
+          version=$(awk -F '[:-]' '/^FROM python:/ {print $2}' backend/Dockerfile)
+          [[ "$version" =~ ^3[.]15[.][0-9]+$ ]]
+          echo "python=$version" >> "$GITHUB_OUTPUT"
+
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.15.2"
+          python-version: ${{ steps.runtime.outputs.python }}
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -29,8 +36,9 @@ jobs:
           cd backend
           npm ci --omit=dev
           cd ..
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
+          python -m pip install -r backend/requirements-build.txt
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
 
       - name: Run tests
         run: |
@@ -38,7 +46,7 @@ jobs:
           python -c 'import xml.etree.ElementTree as E; suites = E.parse("test-results.xml").getroot().iter("testsuite"); assert sum(int(s.get("skipped", 0)) for s in suites) == 0, "Unexpected skipped tests"'
 
       - name: Build actual production runtime
-        run: docker build --pull -t mqtt-dashboard-runtime:ci ./backend
+        run: docker build --pull --no-cache -t mqtt-dashboard-runtime:ci ./backend
 
       - name: Exercise production runtime without test dependencies
         run: |

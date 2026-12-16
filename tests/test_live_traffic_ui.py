@@ -1,7 +1,7 @@
 """Execute the actual Traffic/Neighbors inline JS with a deterministic scheduler.
 
 The scheduler double implements the shared helper contract; the helper itself is
-covered independently by test_live_ui.py. No live broker or public data is used.
+covered independently by test_live_ui.py and test_page_streams.py. No live broker or public data is used.
 """
 import json
 from pathlib import Path
@@ -13,8 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r"""
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
-const source = SOURCE;
-const page = PAGE;
+const {source, page, shared} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 const nodes = new Map();
 const intervals = [];
 const schedulers = [];
@@ -50,28 +49,23 @@ const window = {addEventListener(name, fn) {listeners[name] = fn;},
   }}
 };
 class WebSocket {
-  constructor() {this.listeners = {}; WebSocket.latest = this;}
+  constructor(url) {this.url = url; this.listeners = {}; WebSocket.latest = this;}
   addEventListener(name, fn) {this.listeners[name] = fn;}
   close() {}
 }
 const context = vm.createContext({window, document, WebSocket, console,
   location: {protocol: 'http:', host: 'fixture.invalid'},
   localStorage: {getItem() {return null;}, setItem() {}},
+  performance: {now: () => 0},
   setInterval(fn, ms) {intervals.push({fn, ms});}, setTimeout() {}, clearTimeout() {}
 });
-let script = source.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
-function replaceOnce(from, to) {
-  assert.equal(script.split(from).length, 2, 'startup extraction anchor drift');
-  script = script.replace(from, to);
-}
-if (page === 'traffic') replaceOnce('      init();', '');
-else {
-  replaceOnce('      connectWebSocket();\n      setInterval', '      setInterval');
-  const tail = /      renderAll\(\);\s*$/.exec(script);
-  assert.ok(tail, 'startup tail anchor drift');
-  script = script.slice(0, tail.index);
-}
-vm.runInContext(script, context);
+const schedulerDouble = window.DashboardUI.createRenderScheduler;
+vm.runInContext(shared, context);
+window.DashboardUI.createRenderScheduler = schedulerDouble;
+const scripts = [...source.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+assert.equal(scripts.length, 1, 'inline script extraction drift');
+vm.runInContext(scripts[0][1], context);
+assert.equal(WebSocket.latest.url, `ws://fixture.invalid/ws?page=${page}&stream=2`);
 const counts = {};
 const names = page === 'traffic'
   ? ['renderBroker', 'renderMetrics', 'renderInsights', 'renderLegend', 'renderTalkers', 'renderBursts', 'renderCharts']
@@ -82,24 +76,44 @@ for (const name of names) {
 function run(code) {return vm.runInContext(code, context);}
 function reset() {for (const name of names) counts[name] = 0;}
 function tick() {schedulers.forEach(scheduler => scheduler.flush());}
-function send(message) {WebSocket.latest.listeners.message({data: JSON.stringify(message)});}
-run(page === 'traffic' ? 'init()' : 'connectWebSocket()');
-TEST
+let revision = 0;
+function send(message) {
+  const frame = message.type === 'snapshot' ? {...message, revision: 0}
+    : {...message, base: revision, revision: ++revision};
+  WebSocket.latest.listeners.message({data: JSON.stringify(frame)});
+}
 """
 
 
 def execute_page(page, body):
   source = (ROOT / 'backend' / 'static' / f'{page}.html').read_text()
-  script = HARNESS.replace('SOURCE', json.dumps(source)).replace('PAGE', json.dumps(page)).replace('TEST', body)
-  result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+  shared = (ROOT / 'backend' / 'static' / 'live-ui.js').read_text()
+  fixture = json.dumps({"source": source, "page": page, "shared": shared})
+  result = subprocess.run(['node', '-e', HARNESS + body], input=fixture,
+                          capture_output=True, text=True, timeout=10)
   if result.returncode:
     raise AssertionError(result.stdout + result.stderr)
 
 
 class LiveTrafficTests(unittest.TestCase):
+  def test_retains_both_partial_bins_across_reconnect_and_live_updates(self):
+    execute_page('traffic', r"""
+const traffic = {unique_packets_total: 1, history_seconds: 7200, bucket_seconds: 30};
+const history = Array.from({length: 240}, (_, i) => ({ts: 82800 + 30*i, total: i === 0 ? 1 : 0}));
+send({type:'snapshot', broker:{connected:true}, traffic:{...traffic, history}});
+send({type:'traffic_update', traffic:{...traffic, unique_packets_total: 2},
+      events:[{ts:90001.5, route:'direct', payload:'trace'}]});
+assert.equal(run('state.traffic.history[0].ts'), 82800);
+assert.equal(run('state.traffic.history.at(-1).ts'), 90000);
+assert.equal(run('state.traffic.history.reduce((n,x)=>n+x.total,0)'), 2);
+send({type:'traffic_update', traffic:{...traffic, unique_packets_total: 3},
+      events:[{ts:90030.5, route:'direct', payload:'trace'}]});
+assert.equal(run('state.traffic.history[0].ts'), 82830);
+""")
+
   def test_traffic_burst_preserves_every_event_while_coalescing_paints(self):
     execute_page('traffic', r"""
-const snapshot = {type: 'snapshot', broker: {connected: true}, traffic: {history_seconds: 180}};
+const snapshot = {type: 'snapshot', broker: {connected: true}, traffic: {history_seconds: 180, history: [], unique_packets_total: 0}};
 send(snapshot);
 assert.equal(counts.renderCharts, 1, 'initial snapshot must paint immediately');
 reset();
@@ -130,6 +144,21 @@ assert.equal(run('state.traffic.unique_packets_total'), 150);
 assert.equal(run('state.traffic.history.reduce((sum, bucket) => sum + bucket.total, 0)'), 150);
 document.hidden = false; document.visibilityState = 'visible'; tick();
 assert.equal(counts.renderCharts, 1, 'resume paints latest state only once');
+document.hidden = true;
+send({type: 'traffic_update', traffic: {unique_packets_total: 153, history_seconds: 180}, events: [
+  {ts: 1005.375, route: 'direct', payload: 'trace'},
+  {ts: 1006.500, route: 'other', payload: 'other'},
+  {ts: 1006.625, route: 'flood', payload: 'advert'}
+]});
+tick();
+assert.equal(counts.renderCharts, 1);
+assert.equal(run('state.traffic.unique_packets_total'), 153);
+assert.equal(run('state.traffic.history.reduce((sum, bucket) => sum + bucket.total, 0)'), 153);
+assert.equal(run('state.traffic.history.at(-2).route_counts.direct'), 51);
+assert.equal(run('state.traffic.history.at(-1).payload_counts.advert'), 1);
+document.hidden = false;
+tick();
+assert.equal(counts.renderCharts, 2);
 """)
 
   def test_traffic_interactions_and_age_use_targeted_scheduler(self):
@@ -179,7 +208,7 @@ reset(); element('topology-filter').listeners.input(); tick();
 assert.equal(counts.renderGraph, 1, 'filter interaction still updates graph');
 reset(); element('status-filter').listeners.change(); tick();
 assert.equal(counts.renderTable, 1);
-send({type: 'neighbors_update', neighbors: {devices: [], links: [], stats: {}}});
+send({type: 'neighbors_update', neighbors: {observers: [], devices: [], links: [], stats: {}}});
 assert.equal(run('state.selected'), null, 'missing selected device is cleared during ingestion');
 """)
 

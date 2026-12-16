@@ -1,5 +1,40 @@
 # Changes
 
+## v1.4.0 - Unreleased
+
+### Traffic and Neighbors
+
+- Compare traffic over 5 minutes, 15 minutes, 1 hour, 6 hours, 12 hours or 24 hours, subject to packet retention. Select a chart interval or burst to inspect packet classes, directions and paginated observations.
+- Separate unique packets, repeat observations and packets heard by multiple receivers. Top Observers ranks uploads. Top Originators credits verified signed adverts, not the station that uploaded them.
+- Pan, zoom and focus the Neighbors graph. Filter by flood scope and discovery status, switch between SNR, discovery and RF age, and compare reciprocal reports and shared neighbors.
+- Review neighbor additions, omissions, scope changes, counts and SNR over time. `NEIGHBOR_HISTORY_SECONDS` defaults to seven days, independent of packet retention. Recent saved snapshots seed the first baseline.
+
+### Dashboard and integrations
+
+- Open nodes and packets in Beacon or CoreScope. Set `BEACON_URL` or `CORESCOPE_URL`; both default to blank. Beacon takes priority when both URLs are valid and resolves node IDs only on click.
+- Select a Dashboard row to reveal the analyzer link in Node Detail. Leading emoji are spaced without changing names, search or copying.
+- Show the source of each role. Use overrides, device reports, signed adverts matching the full public key or recognized software. Generic MQTT uploaders are no longer labeled as Room Servers.
+- Install the dashboard on HTTPS or localhost with page shortcuts and an offline retry screen. The service worker does not cache telemetry.
+- Use `DASH_LOGO_URL` for installed app and Apple home-screen icons as well as the favicon. If the logo is missing or unusable, the app uses the bundled icons.
+
+### Reliability and performance
+
+- Reconnect live pages automatically and recover missed updates with a fresh snapshot. Send only the updates each page needs, batch Traffic events and isolate slow viewers. Existing `/ws` clients keep the original format.
+- Expire stale message rates and online counts when MQTT goes quiet. Include the current partial interval after reconnecting. Improve chart headers and observer rankings on narrow screens.
+- Keep Battery Info reports for their own retention period. Recover missing reports from retained packets where possible, refresh on arrival and keep the last good view during a temporary fetch failure.
+- Batch SQLite writes and reuse a background Node.js battery decoder. Both drain on graceful shutdown. Add a local benchmark and a public `/health` readiness endpoint covering MQTT, live updates, storage, indexing and decoding.
+
+### Runtime and maintenance
+
+- Update Python `3.15.2` → `3.15.3`, Node.js LTS `24.22.3` → `24.24.0`, FastAPI `0.165.0` → `0.168.1`, Uvicorn `0.55.0` → `0.57.0` and pip `26.3` → `26.3.1`. Pin AnyIO `4.16.0` and include `cryptography` `51.0.1` and HTTPX2 `2.18.1` at runtime.
+- Refresh Docker base images and apply Debian updates during builds. Run the supported-version dependency checks against `dev` every weekday, including the pip installer pin.
+
+### Upgrading from v1.3.6
+
+- Keep your `.env`, Compose file and persistent `data/` directory. Back up the stopped service's data before upgrading. Allow disk space for the new SQLite tables and time for the traffic index to catch up. See [Updates and backups](./docs.md#updates-and-backups).
+- Enable neighbor uploads in your MQTT uploader to populate Neighbors. Packet uploads alone are not enough. Firmware or uploader updates may be needed; openHop Repeater supports neighbor uploads.
+- `DASH_API_TOKEN` does not make the dashboard private. Pages, WebSockets and browser-facing analytics remain public. See [API access and privacy](./docs.md#api-access-and-privacy).
+
 ## v1.3.6 - 2026-11-30
 - Updated FastAPI from `0.162.2` to `0.165.0` and Uvicorn from `0.54.0` to `0.55.0`, including current HTTP/WebSocket fixes and explicit Python 3.15 support in Uvicorn.
 - Updated development HTTPX2 from `2.16.0` to `2.17.0`, with its matching HTTPcore2 dependency.

@@ -28,10 +28,10 @@
 ## Features
 
 - **Dashboard:** online nodes, device roles, packet inspection, and optional broker `$SYS` telemetry.
-- **Traffic:** retained packet history, route/payload charts, top talkers, and burst activity.
-- **Neighbors:** observer topology, SNR, last-heard ages, and a filterable link table.
-- **Battery Info:** optional decoded battery telemetry from a configured channel.
-- Shared light/dark themes and mobile layouts, with batched live updates and stable node sorting.
+- **Traffic:** [compare time windows](./docs.md#traffic-insights), inspect chart intervals, and distinguish reporting observers from verified advert originators.
+- **Neighbors:** focus the interactive topology on a repeater and compare reception, [SNR trends and report changes](./docs.md#neighbor-reports).
+- **Battery Info:** optional decoded telemetry from a configured channel, refreshed as reports arrive.
+- Shared light/dark themes, mobile layouts and [app installation](./docs.md#install-the-dashboard) on HTTPS or localhost.
 
 ## Quick start
 
@@ -106,8 +106,11 @@ Settings are loaded from `.env`. See [`.env.example`](./.env.example) for the co
 | `MQTT_TRANSPORT`, `MQTT_WS_PATH` | TCP or WebSocket transport and WebSocket path. |
 | `MQTT_TLS`, `MQTT_CA_CERT` | TLS connection settings. |
 | `WEB_PORT`, `DASH_TITLE` | Web port and dashboard title. |
+| `DASH_LOGO_URL` | Optional [favicon and installed app logo](./docs.md#branding-and-links). The app falls back to the bundled icons. |
 | `DASH_BROKER_HOST` | Display-only broker label; does not change the connection address. |
+| `BEACON_URL`, `CORESCOPE_URL` | Optional [node and packet links](./docs.md#node-analyzer-links). Set one public site root. Beacon takes priority if both are valid. |
 | `SYS_TOPICS_ENABLED` | Show or hide broker `$SYS` telemetry. |
+| `NEIGHBOR_HISTORY_SECONDS` | Neighbor history independent of the packet window. Defaults to 7 days. Zero clears trend history. |
 | `PACKET_RETENTION_SECONDS` | Packet history retention, capped at 24 hours. |
 | `DASH_API_TOKEN` | Optional protection for the HTTP data endpoints below. |
 | `BATTERYINFO_ENABLED` | Enable Battery Info; disabled by default. |
@@ -124,12 +127,13 @@ The `./data` volume stores packet history and the latest neighbor snapshots acro
 | `/traffic` | Traffic analysis. |
 | `/neighbors` | Neighbor graph and link table. |
 | `/batteryinfo` | Battery telemetry, when enabled. |
-| `/ws` | Public live WebSocket stream. |
+| `/ws` | Public live WebSocket stream. Built-in pages reconnect automatically. |
+| `/health` | Public service readiness and worker status (200 when ready, 503 when degraded). |
 | `/snapshot`, `/stats`, `/packets`, `/neighbors/data` | HTTP data endpoints. |
 
-When `DASH_API_TOKEN` is set, HTTP data requests require an `X-Dashboard-Token` header, an `Authorization: Bearer <token>` header, or a `?token=<token>` query parameter. The token header name can be changed with `DASH_API_TOKEN_HEADER`.
+When `DASH_API_TOKEN` is set, the four HTTP data endpoints in the last row require an `X-Dashboard-Token` header, an `Authorization: Bearer <token>` header, or a `?token=<token>` query parameter. The token header name can be changed with `DASH_API_TOKEN_HEADER`.
 
-**The pages and WebSocket stream remain public**, including neighbor topology. The API token does not make the dashboard private.
+**The pages, WebSocket stream and [browser-facing traffic and history data](./docs.md#api-access-and-privacy) remain public**, including neighbor topology. The API token does not make the dashboard private.
 
 ## Development
 

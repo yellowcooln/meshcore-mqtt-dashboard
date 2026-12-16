@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-analyzer="__ANALYZER__" data-node-base="__NODE_BASE__">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -29,6 +29,7 @@
       }
       .toolbar input { flex: 1 1 360px; min-width: 160px; }
       .toolbar select { flex: 0 0 180px; }
+      .toolbar select:where(#status-filter) { flex-basis: max-content; }
       .toolbar input:focus, .toolbar select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
       .topology-grid { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(280px, 0.75fr); gap: 16px; margin-bottom: 16px; }
@@ -39,7 +40,20 @@
       .legend-line { width: 18px; height: 2px; background: var(--warn); }
 
       .graph-shell { position: relative; min-height: 520px; border-radius: 14px; background: var(--bg-soft); border: 1px solid var(--line); overflow: hidden; }
-      #topology-graph { display: block; width: 100%; height: 520px; }
+      .graph-controls { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+      .graph-controls select { max-width: 100%; border-radius: 11px; min-height: 38px; padding: 7px; color: var(--ink); border: 1px solid var(--line); background: var(--panel); font-size: 0.8rem; }
+      .graph-controls button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+      .graph-controls button:disabled { opacity: 0.55; cursor: default; }
+      #topology-graph { display: block; width: 100%; height: 520px; touch-action: none; user-select: none; cursor: grab; }
+      #topology-graph:focus-visible { outline-offset: -3px; }
+      #topology-graph:active { cursor: grabbing; }
+      .graph-edge.outgoing { stroke-dasharray: 8 5; }
+      .graph-edge.incoming, .graph-edge.outgoing { stroke-width: 3; opacity: 1; }
+      .graph-edge.dimmed, .graph-node.dimmed { opacity: 0.16; }
+      .graph-node:hover, .graph-node:focus-visible, .graph-edge:focus-visible { opacity: 1; }
+      .graph-node:focus-visible circle, .graph-node.adjacent circle { stroke: var(--ink); }
+      .graph-edge:focus-visible { stroke-width: 5; }
+      .toolbar select { min-width: 0; max-width: 100%; }
       .graph-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); text-align: center; padding: 30px; pointer-events: none; }
       .graph-empty[hidden] { display: none; }
       .graph-edge { stroke-linecap: round; cursor: pointer; transition: opacity 120ms ease, stroke-width 120ms ease; }
@@ -49,7 +63,8 @@
       .graph-node.selected circle { stroke: var(--warn); stroke-width: 4; }
       .graph-node text { fill: var(--ink); font-size: 11px; font-weight: 700; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
 
-      .details { display: grid; gap: 10px; }
+      .details { display: grid; gap: 8px; max-height: 640px; overflow: auto; }
+      .scope { overflow-wrap: anywhere; max-width: 100%; }
       .detail { padding: 11px 12px; border-radius: 11px; background: var(--bg-soft); border: 1px solid var(--line); min-width: 0; }
       .detail-label { display: block; color: var(--muted); font-size: 0.67rem; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 5px; }
       .detail-value { overflow-wrap: anywhere; font-size: 0.88rem; }
@@ -57,6 +72,16 @@
       .scope { border: 1px solid var(--line); border-radius: 999px; padding: 3px 7px; color: var(--muted); font-size: 0.68rem; }
       .status { display: inline-flex; border-radius: 999px; padding: 4px 8px; font-size: 0.68rem; font-weight: 750; text-transform: uppercase; letter-spacing: 0.06em; background: rgba(82, 214, 178, 0.12); color: var(--good); }
       .status.timeout, .status.send_failed, .status.unknown { color: var(--warn); background: rgba(255, 189, 104, 0.12); }
+
+      .history { margin-bottom: 16px; font-size: 0.82rem; overflow-wrap: anywhere; }
+      .history .panel-head { flex-wrap: wrap; }
+      .history .panel-head > div:first-child { flex: 1 1 300px; min-width: 0; }
+      .trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 12px; margin: 14px 0; }
+      .trend-grid svg { display: block; width: 100%; max-height: 135px; margin: 8px 0; }
+      .trend-grid summary { cursor: pointer; color: var(--accent); padding: 6px 0; }
+      .samples, #history-changes { max-height: 220px; overflow: auto; }
+      #history-changes .detail-value, .samples div { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 0.78rem; }
+      .history [hidden] { display: none; }
 
       .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 13px; }
       table { width: 100%; border-collapse: collapse; min-width: 790px; }
@@ -76,6 +101,8 @@
       }
       @media (max-width: 640px) {
         .toolbar { align-items: stretch; flex-direction: column; }
+        .graph-controls button { min-height: 42px; min-width: 42px; }
+        .graph-node text { font-size: 14px; }
         .toolbar input, .toolbar select { flex: 1 1 auto; width: 100%; }
         .legend { justify-content: flex-start; }
         .graph-shell, #topology-graph { min-height: 400px; height: 400px; }
@@ -97,7 +124,7 @@
           __BATTERY_NAV_LINK__
           __DASH_EXTERNAL_LINK__
           <button class="theme-toggle" id="theme-toggle" type="button">Light Mode</button>
-          <div class="status-pill" id="status-pill"><span class="status-dot"></span><span id="status-text">Disconnected</span></div>
+          <div class="status-pill" id="status-pill"><span class="status-dot"></span><span id="status-text">Connecting…</span></div>
         </div>
       </header>
 
@@ -109,7 +136,8 @@
       </section>
 
       <div class="toolbar">
-        <input id="topology-filter" type="search" autocomplete="off" placeholder="Filter by observer, neighbor key, name, or scope" />
+        <input id="topology-filter" aria-label="Filter topology" type="search" autocomplete="off" placeholder="Filter by observer, neighbor key, name, or scope" />
+        <select id="scope-filter" aria-label="Neighbor flood scope"><option value="">All flood scopes</option></select>
         <select id="status-filter" aria-label="Discovery status">
           <option value="all">All discovery states</option>
           <option value="responded">Responded</option>
@@ -126,19 +154,52 @@
             <div class="legend" aria-label="Graph legend">
               <span class="legend-item"><span class="legend-dot observer"></span>Observer</span>
               <span class="legend-item"><span class="legend-dot"></span>Neighbor</span>
-              <span class="legend-item"><span class="legend-line"></span>Unresolved scope query</span>
+              <span class="legend-item">Selected: solid in · dashed out</span>
             </div>
           </div>
+          <div class="graph-controls">
+            <button class="theme-toggle" id="zoom-out" type="button" aria-label="Zoom out">−</button>
+            <button class="theme-toggle" id="zoom-in" type="button" aria-label="Zoom in">+</button>
+            <button class="theme-toggle" id="graph-reset" type="button">Reset view</button>
+            <button class="theme-toggle" id="graph-focus" type="button" aria-pressed="false" disabled>Focus selection</button>
+            <select id="color-mode" aria-label="Color links by">
+              <option value="snr">SNR</option>
+              <option value="discovery">Scope discovery</option>
+              <option value="freshness">RF freshness</option>
+            </select>
+          </div>
+          <p class="panel-sub" id="color-key"></p>
           <div class="graph-shell">
-            <svg id="topology-graph" viewBox="0 0 900 520" role="img" aria-label="Observer and neighbor topology graph"></svg>
+            <svg id="topology-graph" viewBox="0 0 900 520" tabindex="0" role="group" aria-describedby="graph-help" aria-label="Observer and neighbor topology graph"></svg>
             <div class="graph-empty" id="graph-empty">No neighbor snapshots received yet.</div>
           </div>
+          <p class="panel-sub" id="graph-help">Drag or use arrows to pan. Pinch, scroll or use + / − to zoom. Home resets. Select a node to highlight RF direction; focus dims unrelated devices.</p>
         </div>
 
         <aside class="panel">
-          <div class="panel-head"><div><h2>Topology Detail</h2><p class="panel-sub">Select a graph node, link, or table row.</p></div></div>
+          <div class="panel-head"><div><h2>Topology Detail</h2><p class="panel-sub">Select a node, link, or row. Details use all current reports. A scope timeout says nothing about RF reachability.</p></div></div>
           <div class="details" id="topology-detail"><div class="detail"><span class="detail-label">Selection</span><div class="detail-value">Nothing selected</div></div></div>
         </aside>
+      </section>
+
+      <section class="panel history" aria-labelledby="history-title">
+        <div class="panel-head">
+          <div><h2 id="history-title">Neighbor History</h2><p class="panel-sub" id="history-coverage" role="status">Load recent changes for all reports or select a node or link first.</p></div>
+          <div class="graph-controls">
+            <button class="theme-toggle" type="button" id="history-load" aria-controls="history-body">View history</button>
+            <button class="theme-toggle" type="button" id="history-all">All reports</button>
+          </div>
+        </div>
+        <div id="history-body" hidden>
+          <div class="graph-controls"><label for="history-link">Trend</label><select id="history-link"></select></div>
+          <div class="trend-grid">
+            <div class="detail" id="count-trend"></div>
+            <div class="detail" id="snr-trend"></div>
+          </div>
+          <h2>Report changes</h2>
+          <div id="history-changes" tabindex="0" aria-label="Reported changes, newest first"></div>
+          <p class="panel-sub">Changes compare successive tables, not RF availability. The first table is a baseline. Times use the report timestamp, or receipt if unavailable or deleted. Refresh for new samples.</p>
+        </div>
       </section>
 
       <section class="panel">
@@ -160,6 +221,9 @@
       const state = { topology: { observers: [], devices: [], links: [], stats: {} }, broker: {}, selected: null };
       const elements = {
         graph: document.getElementById("topology-graph"),
+        scopeFilter: document.getElementById("scope-filter"),
+        colorMode: document.getElementById("color-mode"),
+        focus: document.getElementById("graph-focus"),
         graphEmpty: document.getElementById("graph-empty"),
         graphSummary: document.getElementById("graph-summary"),
         table: document.getElementById("neighbor-table"),
@@ -167,8 +231,6 @@
         detail: document.getElementById("topology-detail"),
         query: document.getElementById("topology-filter"),
         statusFilter: document.getElementById("status-filter"),
-        statusPill: document.getElementById("status-pill"),
-        statusText: document.getElementById("status-text"),
         themeToggle: document.getElementById("theme-toggle"),
         observers: document.getElementById("metric-observers"),
         devices: document.getElementById("metric-devices"),
@@ -198,7 +260,17 @@
       }
       function selectionKey(link) { return `${link.observer_id}:${link.neighbor_id}`; }
       function linkColor(link) {
-        if (link.status !== "responded") return "var(--warn)";
+        if (elements.colorMode.value === "discovery") {
+          if (link.status === "responded") return "var(--good)";
+          if (link.status === "timeout") return "var(--warn)";
+          return link.status === "send_failed" ? "var(--bad)" : "var(--muted)";
+        }
+        if (elements.colorMode.value === "freshness") {
+          const age = Date.now() / 1000 - link.heard_at;
+          if (!link.heard_at || age >= 86400) return "var(--muted)";
+          return age < 900 ? "var(--good)" : age < 3600 ? "var(--accent)" : "var(--warn)";
+        }
+        if (link.snr == null) return "var(--muted)";
         const snr = Number(link.snr);
         if (!Number.isFinite(snr)) return "var(--muted)";
         if (snr >= 6) return "var(--good)";
@@ -206,11 +278,29 @@
         if (snr >= -6) return "var(--warn)";
         return "var(--bad)";
       }
+      function option(value, label) {
+        const item = document.createElement("option");
+        item.value = value;
+        item.textContent = label;
+        return item;
+      }
+      let scopeList = "[]";
+      function updateScopes() {
+        const scopes = [...new Set(state.topology.links.flatMap(link => link.scopes || []))].sort();
+        const next = JSON.stringify(scopes);
+        if (scopeList === next) return;
+        scopeList = next;
+        const filter = elements.scopeFilter;
+        const previous = filter.value;
+        filter.replaceChildren(option("", "All flood scopes"), ...scopes.map(scope => option(scope, scope)));
+        filter.value = scopes.includes(previous) ? previous : "";
+      }
       function filteredLinks() {
         const query = elements.query.value.trim().toLowerCase();
         const status = elements.statusFilter.value;
         return (state.topology.links || []).filter((link) => {
           if (status !== "all" && link.status !== status) return false;
+          if (elements.scopeFilter.value && !(link.scopes || []).includes(elements.scopeFilter.value)) return false;
           if (!query) return true;
           const haystack = [
             link.observer_id,
@@ -303,15 +393,263 @@
         return positions;
       }
       // layout-geometry:end
-      function selectLink(link) { state.selected = { type: "link", key: selectionKey(link) }; renderAll(); }
-      function selectDevice(deviceId) { state.selected = { type: "device", key: deviceId }; renderAll(); }
+      function choose(selection) {
+        state.selected = selection;
+        elements.detail.scrollTop = 0;
+        renderAll();
+        if (historyOpen) loadHistory();
+      }
+      function selectLink(link) { choose({ type: "link", key: selectionKey(link) }); }
+      function selectDevice(deviceId) { choose({ type: "device", key: deviceId }); }
 
+      const coverage = document.getElementById("history-coverage");
+      const historyBody = document.getElementById("history-body");
+      const historyLink = document.getElementById("history-link");
+      const historyLoad = document.getElementById("history-load");
+      let historyOpen = false;
+      let historyRequest = null;
+      function caption(tag, value, className = "") {
+        const node = document.createElement(tag);
+        node.className = className;
+        node.textContent = value;
+        return node;
+      }
+      function historyLabel(observer, peer) {
+        return peer ? `${observerName(observer)} hears ${displayName(peer)}` : observerName(observer);
+      }
+      function renderTrend(id, title, events, field, suffix) {
+        const host = document.getElementById(id);
+        host.replaceChildren(caption("strong", title));
+        const samples = events.filter(row => Number.isFinite(row[field]));
+        if (!samples.length) {
+          host.appendChild(caption("p", "No measurements in these reports.", "panel-sub"));
+          return;
+        }
+        const values = samples.map(row => row[field]);
+        const low = Math.min(...values), high = Math.max(...values);
+        const first = samples[0].at, last = samples[samples.length - 1].at;
+        const range = `Min ${low}${suffix} · max ${high}${suffix} · last ${values[values.length - 1]}${suffix}`;
+        const chart = createSvg("svg", { viewBox: "0 0 480 96", role: "img", "aria-label": `${title}: ${range}` });
+        const details = document.createElement("details");
+        const list = caption("div", "", "samples");
+        list.tabIndex = 0;
+        details.append(caption("summary", `Times and values (${samples.length})`), list);
+        let previous = null;
+        for (const row of events) {
+          const value = row[field];
+          if (!Number.isFinite(value)) { previous = null; continue; }
+          const x = first === last ? 240 : 6 + 468 * ((row.at - first) / (last - first));
+          const y = high === low ? 48 : 90 - 84 * ((value - low) / (high - low));
+          if (previous) chart.appendChild(createSvg("line", {
+            x1: previous.x, y1: previous.y, x2: x, y2: y, stroke: "var(--accent)", "stroke-width": 2,
+          }));
+          const point = createSvg("circle", { cx: x, cy: y, r: 3.5, fill: "var(--good)" });
+          const description = `${formatClock(row.at)} · ${value}${suffix}` + (row.heard_at ? ` · RF ${formatClock(row.heard_at)}` : "");
+          const tooltip = createSvg("title");
+          tooltip.textContent = description;
+          point.appendChild(tooltip);
+          chart.appendChild(point);
+          list.appendChild(caption("div", description));
+          previous = { x, y };
+        }
+        host.append(caption("p", range, "panel-sub"), chart,
+          caption("p", `${formatClock(first)} → ${formatClock(last)}`, "panel-sub"), details);
+      }
+      function renderHistory(events, node, peer) {
+        const changes = document.getElementById("history-changes");
+        changes.replaceChildren();
+        const links = new Map(), observers = new Set();
+        const labels = { added: "New neighbor", dropped: "Dropped neighbor", removed: "Observer table removed" };
+        for (const row of events.slice().reverse()) {
+          const name = historyLabel(row.observer_id, row.neighbor_id);
+          if (row.neighbor_id) links.set(selectionKey(row), name);
+          else observers.add(row.observer_id);
+          const change = row.scopes
+            ? `Scopes: ${row.scopes.before.join(", ") || "none"} → ${row.scopes.after.join(", ") || "none"}`
+            : labels[row.kind];
+          if (change) changes.appendChild(caption("div", `${formatClock(row.at)} · ${name} · ${change}`, "detail-value"));
+        }
+        if (!changes.children.length) changes.appendChild(caption("p", "No changes in this sample.", "panel-sub"));
+        if (peer) links.set(`${node}:${peer}`, historyLabel(node, peer));
+        for (const observer of observers) {
+          if (!peer) links.set(observer, `${observerName(observer)} · counts only`);
+        }
+        historyLink.replaceChildren(...Array.from(links, ([key, name]) => option(key, name)));
+        historyLink.value = links.keys().next().value || "";
+        historyLink.onchange = () => {
+          const [observer, neighbor] = historyLink.value.split(":");
+          const countObserver = node || observer;
+          const counts = events.filter(row => row.observer_id === countObserver && !row.neighbor_id);
+          const signals = events.filter(row => row.observer_id === observer && row.neighbor_id === neighbor);
+          renderTrend("count-trend", `Neighbor count · ${observerName(countObserver)}`, counts, "neighbor_count", "");
+          renderTrend("snr-trend", "Link SNR", signals, "snr", " dB");
+        };
+        historyLink.onchange();
+      }
+      async function loadHistory() {
+        historyOpen = true;
+        historyLoad.textContent = "Refresh history";
+        historyRequest?.abort();
+        const request = new AbortController();
+        historyRequest = request;
+        const timeout = setTimeout(() => request.abort(), 12000);
+        const [node, peer] = (state.selected?.key || "").split(":");
+        const target = node ? historyLabel(node, peer) : "All reports";
+        const query = node ? `?node=${encodeURIComponent(node)}` + (peer ? `&peer=${encodeURIComponent(peer)}` : "") : "";
+        historyBody.hidden = true;
+        coverage.textContent = `${target} · Loading history…`;
+        try {
+          const response = await fetch(`/neighbors/history${query}`, { signal: request.signal, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer" });
+          if (!response.ok) throw new Error();
+          const data = await response.json();
+          if (request !== historyRequest) return;
+          if (!data.enabled) {
+            coverage.textContent = "Neighbor history disabled or storage unavailable. Live topology is independent.";
+            return;
+          }
+          const span = data.events.length ? `${formatClock(data.first_at)} → ${formatClock(data.last_at)}` : "No retained samples";
+          const limit = data.truncated ? `Limited to newest ${data.limit} rows` : `${data.events.length} rows`;
+          const duration = data.retention_seconds % 86400 ? `${data.retention_seconds}s` : `${data.retention_seconds / 86400}d`;
+          coverage.textContent = `${target} · ${span} · ${limit} · retention up to ${duration} or ${data.storage_limit.toLocaleString()} rows across all observers`;
+          if (data.events.length) {
+            renderHistory(data.events, node, peer);
+            historyBody.hidden = false;
+          }
+        } catch {
+          if (request === historyRequest) coverage.textContent = "History unavailable. Refresh to retry.";
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+      historyLoad.addEventListener("click", loadHistory);
+      document.getElementById("history-all").addEventListener("click", () => {
+        historyOpen = true;
+        choose(null);
+      });
+
+      const camera = { x: 450, y: 260, width: 900, height: 520, zoom: 1, focus: false, manual: false };
+      function fitGraph(positions) {
+        if (camera.manual) return;
+        const rect = elements.graph.getBoundingClientRect?.();
+        let x = 450, y = 260, width = 900, height = 520;
+        if (positions.size && rect?.width > 0 && rect.width < 620) {
+          let left = 900, right = 0, top = 520, bottom = 0;
+          for (const point of positions.values()) {
+            left = Math.min(left, point.x); right = Math.max(right, point.x);
+            top = Math.min(top, point.y); bottom = Math.max(bottom, point.y);
+          }
+          x = (left + right) / 2;
+          y = (top + bottom) / 2 + 10;
+          width = Math.max(260, right - left + 184);
+          height = Math.max(250, bottom - top + 106);
+        }
+        Object.assign(camera, { x, y, width, height, zoom: 1 });
+        elements.graph.setAttribute("viewBox", `${x - width / 2} ${y - height / 2} ${width} ${height}`);
+      }
+      function moveView(dx, dy, factor = 1, x = 0, y = 0) {
+        camera.manual = true;
+        const zoom = Math.max(1, Math.min(10, camera.zoom * factor));
+        // x/y are the anchor relative to the center at unit scale. Keep the
+        // same graph point under the cursor (or the midpoint of two touches).
+        const shift = 1 / camera.zoom - 1 / zoom;
+        camera.x = Math.max(0, Math.min(900, camera.x + dx / camera.zoom + x * shift));
+        camera.y = Math.max(0, Math.min(520, camera.y + dy / camera.zoom + y * shift));
+        camera.zoom = zoom;
+        const width = camera.width / zoom, height = camera.height / zoom;
+        elements.graph.setAttribute("viewBox", `${camera.x - width / 2} ${camera.y - height / 2} ${width} ${height}`);
+      }
+      function resetGraph() {
+        camera.manual = false;
+        camera.focus = false;
+        renderScheduler.request("graph");
+      }
+      const touches = new Map();
+      let dragged = false;
+      function gesture() {
+        const [a, b = a] = touches.values();
+        return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(b.x - a.x, b.y - a.y) };
+      }
+      function pointer(event) {
+        const rect = elements.graph.getBoundingClientRect();
+        const scale = Math.min(rect.width / camera.width, rect.height / camera.height) || 1;
+        return { x: (event.clientX - rect.left - rect.width / 2) / scale,
+                 y: (event.clientY - rect.top - rect.height / 2) / scale };
+      }
+      elements.graph.addEventListener("pointerdown", event => {
+        if (event.button !== 0 || touches.size >= 2) return;
+        dragged = touches.size > 0;
+        touches.set(event.pointerId, pointer(event));
+        event.target.setPointerCapture?.(event.pointerId);
+      });
+      elements.graph.addEventListener("pointermove", event => {
+        if (!touches.has(event.pointerId)) return;
+        const before = gesture();
+        const point = pointer(event);
+        if (!dragged && Math.hypot(point.x - before.x, point.y - before.y) < 5) return;
+        dragged = true;
+        touches.set(event.pointerId, point);
+        const after = gesture();
+        moveView(before.x - after.x, before.y - after.y,
+          before.distance ? after.distance / before.distance : 1, after.x, after.y);
+      });
+      for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+        elements.graph.addEventListener(type, event => touches.delete(event.pointerId));
+      }
+      elements.graph.addEventListener("wheel", event => {
+        if (event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        const anchor = pointer(event);
+        moveView(0, 0, event.deltaY < 0 ? 1.15 : 1 / 1.15, anchor.x, anchor.y);
+      }, { passive: false });
+      elements.graph.addEventListener("keydown", event => {
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        switch (event.key) {
+          case "ArrowLeft": moveView(-55, 0); break;
+          case "ArrowRight": moveView(55, 0); break;
+          case "ArrowUp": moveView(0, -55); break;
+          case "ArrowDown": moveView(0, 55); break;
+          case "+": case "=": moveView(0, 0, 1.25); break;
+          case "-": moveView(0, 0, 0.8); break;
+          case "Home": resetGraph(); break;
+          default: return;
+        }
+        event.preventDefault();
+      });
+      document.getElementById("zoom-in").addEventListener("click", () => moveView(0, 0, 1.25));
+      document.getElementById("zoom-out").addEventListener("click", () => moveView(0, 0, 0.8));
+      document.getElementById("graph-reset").addEventListener("click", resetGraph);
+      elements.focus.addEventListener("click", () => {
+        camera.focus = !camera.focus;
+        renderScheduler.request("graph");
+      });
+      elements.colorMode.addEventListener("change", () => renderScheduler.request("graph"));
+      elements.scopeFilter.addEventListener("change", () => { camera.manual = false; renderAll(); });
+      window.addEventListener("resize", () => {
+        if (!camera.manual) renderScheduler.request("graph");
+      });
+
+      function graphAction(item, key, label, action) {
+        item.setAttribute("tabindex", "0");
+        item.setAttribute("role", "button");
+        item.setAttribute("aria-label", label);
+        item.dataset.graphKey = key;
+        item.addEventListener("click", event => { if (!dragged || event?.detail === 0) action(); });
+        item.addEventListener("keydown", event => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            action();
+          }
+        });
+      }
+      const edgeColors = new Map();
       function renderGraph(links) {
+        const keyboardKey = document.activeElement?.dataset?.graphKey;
+        edgeColors.clear();
         elements.graph.replaceChildren();
         const observerIds = new Set((state.topology.observers || []).map((item) => item.observer_id));
         const visibleDeviceIds = new Set(links.flatMap((link) => [link.observer_id, link.neighbor_id]));
         const query = elements.query.value.trim().toLowerCase();
-        if (elements.statusFilter.value === "all") {
+        if (elements.statusFilter.value === "all" && !elements.scopeFilter.value) {
           (state.topology.observers || []).forEach((observer) => {
             const searchable = [
               observer.observer_id,
@@ -323,7 +661,21 @@
         }
         const deviceIds = Array.from(visibleDeviceIds).sort();
         const positions = calculatePositions(deviceIds, observerIds);
+        const active = state.selected?.key.split(":")[0];
+        const center = visibleDeviceIds.has(active) ? active : null;
+        if (!center) camera.focus = false;
+        elements.focus.disabled = !center;
+        elements.focus.setAttribute("aria-pressed", String(camera.focus));
+        const adjacent = new Set();
+        const directions = new Set(links.map(selectionKey));
+        const mode = elements.colorMode.value;
+        document.getElementById("color-key").textContent = mode === "discovery"
+          ? "Scope query: green responded · amber timeout · red send failed · grey unknown"
+          : mode === "freshness"
+            ? "Last RF: green <15m · blue <1h · amber <24h · grey older or unknown"
+            : "SNR: green ≥6 · blue ≥0 · amber ≥−6 · red below −6 dB";
         separateNodesFromEdges(deviceIds, positions, links);
+        fitGraph(positions);
         elements.graphEmpty.hidden = deviceIds.length > 0;
         elements.graphSummary.textContent = deviceIds.length
           ? `${links.length} visible link${links.length === 1 ? "" : "s"} across ${deviceIds.length} device${deviceIds.length === 1 ? "" : "s"}.`
@@ -333,16 +685,26 @@
           const start = positions.get(link.observer_id);
           const end = positions.get(link.neighbor_id);
           if (!start || !end) return;
+          const incoming = center === link.observer_id;
+          const outgoing = center === link.neighbor_id;
+          if (incoming) adjacent.add(link.neighbor_id);
+          if (outgoing) adjacent.add(link.observer_id);
+          const direction = incoming ? " incoming" : outgoing ? " outgoing" : camera.focus ? " dimmed" : "";
+          // Offset reciprocal strokes on opposite sides of the same segment.
+          const pair = directions.has(`${link.neighbor_id}:${link.observer_id}`);
+          const scale = pair ? 3 / (Math.hypot(end.x - start.x, end.y - start.y) || 1) : 0;
+          const dx = (start.y - end.y) * scale, dy = (end.x - start.x) * scale;
           const line = createSvg("line", {
-            x1: start.x, y1: start.y, x2: end.x, y2: end.y,
+            x1: start.x + dx, y1: start.y + dy, x2: end.x + dx, y2: end.y + dy,
             stroke: linkColor(link),
             "stroke-width": Math.max(1.5, Math.min(5, 2.2 + (Number(link.snr) || 0) / 8)),
             opacity: link.status === "responded" ? 0.72 : 0.5,
-            class: `graph-edge${state.selected && state.selected.type === "link" && state.selected.key === selectionKey(link) ? " selected" : ""}`,
+            class: `graph-edge${direction}${state.selected && state.selected.type === "link" && state.selected.key === selectionKey(link) ? " selected" : ""}`,
           });
-          line.addEventListener("click", () => selectLink(link));
+          edgeColors.set(line, link);
           const title = createSvg("title");
-          title.textContent = `${observerName(link.observer_id)} → ${displayName(link.neighbor_id)} · SNR ${link.snr ?? "--"} · ${link.status}`;
+          title.textContent = `${observerName(link.observer_id)} hears ${displayName(link.neighbor_id)} · SNR ${link.snr ?? "--"} · ${link.status}`;
+          graphAction(line, selectionKey(link), title.textContent, () => selectLink(link));
           line.appendChild(title);
           elements.graph.appendChild(line);
         });
@@ -350,8 +712,8 @@
         deviceIds.forEach((deviceId) => {
           const position = positions.get(deviceId);
           const observer = observerIds.has(deviceId);
-          const selected = state.selected && state.selected.type === "device" && state.selected.key === deviceId;
-          const group = createSvg("g", { class: `graph-node${selected ? " selected" : ""}`, transform: `translate(${position.x} ${position.y})` });
+          const emphasis = deviceId === center ? " selected" : adjacent.has(deviceId) ? " adjacent" : camera.focus ? " dimmed" : "";
+          const group = createSvg("g", { class: `graph-node${emphasis}`, transform: `translate(${position.x} ${position.y})` });
           const circle = createSvg("circle", { r: observer ? 16 : 12, fill: observer ? "var(--accent)" : "var(--good)" });
           const label = createSvg("text", { x: 0, y: observer ? 32 : 27, "text-anchor": "middle" });
           const name = displayName(deviceId);
@@ -359,17 +721,25 @@
           const title = createSvg("title");
           title.textContent = `${name}\n${deviceId}`;
           group.append(circle, label, title);
-          group.addEventListener("click", () => selectDevice(deviceId));
+          graphAction(group, deviceId, title.textContent, () => selectDevice(deviceId));
           elements.graph.appendChild(group);
         });
+        if (keyboardKey) {
+          const target = Array.from(elements.graph.children).find(item => item.dataset.graphKey === keyboardKey);
+          (target || elements.graph).focus({ preventScroll: true });
+        }
       }
 
-      function appendTextCell(row, primary, secondary = "", className = "") {
+      function appendTextCell(row, primary, secondary = "", nodeKey = null) {
         const cell = document.createElement("td");
-        if (className) cell.className = className;
         const main = document.createElement("div");
         main.className = "node-primary";
-        main.textContent = primary;
+        const link = window.DashboardUI.nodeLink(nodeKey, primary);
+        if (link) {
+          link.dataset.rowKey = row.dataset.rowKey;
+          main.appendChild(link);
+        }
+        else main.textContent = primary;
         cell.appendChild(main);
         if (secondary) {
           const sub = document.createElement("div");
@@ -380,6 +750,8 @@
         row.appendChild(cell);
       }
       function renderTable(links) {
+        const previous = document.activeElement;
+        const focusedKey = previous?.dataset?.rowKey;
         elements.table.replaceChildren();
         elements.tableSummary.textContent = `${links.length} visible of ${(state.topology.links || []).length} current links.`;
         if (!links.length) {
@@ -399,9 +771,17 @@
         links.forEach((link) => {
           const row = document.createElement("tr");
           if (state.selected && state.selected.type === "link" && state.selected.key === selectionKey(link)) row.classList.add("selected");
+          row.dataset.rowKey = selectionKey(link);
+          row.tabIndex = 0;
+          row.addEventListener("keydown", event => {
+            if (event.target === row && ["Enter", " "].includes(event.key)) {
+              event.preventDefault();
+              selectLink(link);
+            }
+          });
           row.addEventListener("click", () => selectLink(link));
-          appendTextCell(row, observerName(link.observer_id), shortKey(link.observer_id));
-          appendTextCell(row, displayName(link.neighbor_id), shortKey(link.neighbor_id));
+          appendTextCell(row, observerName(link.observer_id), shortKey(link.observer_id), link.observer_id);
+          appendTextCell(row, displayName(link.neighbor_id), shortKey(link.neighbor_id), link.neighbor_id);
           appendTextCell(row, link.snr === null || link.snr === undefined ? "--" : `${link.snr} dB`);
           appendTextCell(row, formatAge(link.heard_at), `snapshot ${formatAge(link.reported_at)} ago`);
           appendTextCell(row, (link.scopes || []).join(", ") || "--");
@@ -412,6 +792,10 @@
           statusCell.appendChild(badge);
           row.appendChild(statusCell);
           elements.table.appendChild(row);
+          if (focusedKey === row.dataset.rowKey) {
+            const anchor = previous.href && Array.from(row.querySelectorAll("a")).find(a => a.href === previous.href);
+            (anchor || row).focus({ preventScroll: true });
+          }
         });
       }
       function detailBlock(label, value, mono = false) {
@@ -422,7 +806,9 @@
         title.textContent = label;
         const content = document.createElement("div");
         content.className = `detail-value${mono ? " mono" : ""}`;
-        content.textContent = value;
+        const link = mono && window.DashboardUI.nodeLink(value, value);
+        if (link) content.appendChild(link);
+        else content.textContent = value;
         block.append(title, content);
         return block;
       }
@@ -443,6 +829,34 @@
         block.append(title, list);
         return block;
       }
+      function timeLabel(at) {
+        return at ? `${formatAge(at)} ago · ${formatClock(at)}` : "Not reported";
+      }
+      function reportTimes(rf, report) {
+        return [detailBlock("Last RF heard", timeLabel(rf)),
+                detailBlock("MQTT source · snapshot", timeLabel(report?.reported_at)),
+                detailBlock("MQTT receipt · dashboard", timeLabel(report?.received_at))];
+      }
+      function reverseReport(link) {
+        if (!state.topology.observers.some(row => row.observer_id === link.neighbor_id)) {
+          return "Unknown reverse · no neighbor table";
+        }
+        return state.topology.links.some(row => row.observer_id === link.neighbor_id && row.neighbor_id === link.observer_id)
+          ? "Reciprocal · both report each other" : "Reverse not reported in latest table";
+      }
+      function sharedNeighbors(link) {
+        if (!state.topology.observers.some(row => row.observer_id === link.neighbor_id)) return "Unknown · no neighbor table";
+        const heard = new Set(state.topology.links.filter(row => row.observer_id === link.observer_id).map(row => row.neighbor_id));
+        return state.topology.links.filter(row => row.observer_id === link.neighbor_id && heard.has(row.neighbor_id))
+          .map(row => displayName(row.neighbor_id)).join(", ") || "None reported";
+      }
+      function bestReceiver(id) {
+        const best = state.topology.links.filter(row => row.neighbor_id === id && Number.isFinite(row.snr))
+          .sort((a, b) => b.snr - a.snr || b.heard_at - a.heard_at)[0];
+        return detailBlock("Best receiving observer", best
+          ? `${observerName(best.observer_id)} · ${best.snr} dB SNR · ${timeLabel(best.heard_at)}`
+          : "No measured SNR");
+      }
       function renderDetail() {
         elements.detail.replaceChildren();
         if (!state.selected) {
@@ -458,10 +872,11 @@
             detailBlock("Neighbor", displayName(link.neighbor_id)),
             detailBlock("Neighbor key", link.neighbor_id, true),
             detailBlock("Signal", link.snr === null || link.snr === undefined ? "Not reported" : `${link.snr} dB SNR`),
-            detailBlock("Discovery", link.status.replace("_", " ")),
-            detailBlock("Last heard", `${formatAge(link.heard_at)} ago · ${formatClock(link.heard_at)}`),
-            detailBlock("Snapshot reported", `${formatAge(link.reported_at)} ago · ${formatClock(link.reported_at)}`),
-            detailBlock("Broker received", `${formatAge(link.received_at)} ago · ${formatClock(link.received_at)}`),
+            detailBlock("Reverse report", reverseReport(link)),
+            detailBlock("Shared neighbors", sharedNeighbors(link)),
+            bestReceiver(link.neighbor_id),
+            detailBlock("Scope discovery", link.status.replace("_", " ")),
+            ...reportTimes(link.heard_at, link),
             scopeBlock("Flood scopes", link.scopes),
           );
           return;
@@ -471,19 +886,22 @@
         if (!device) { state.selected = null; renderDetail(); return; }
         const connected = (state.topology.links || []).filter((link) => link.observer_id === deviceId || link.neighbor_id === deviceId);
         const observer = (state.topology.observers || []).find((item) => item.observer_id === deviceId);
+        const receivers = connected.filter(link => link.neighbor_id === deviceId);
+        const heard = connected.filter(link => link.observer_id === deviceId);
+        const latest = receivers.slice().sort((a, b) => b.heard_at - a.heard_at)[0];
         elements.detail.append(
           detailBlock("Device", device.name || shortKey(deviceId)),
           detailBlock("Public key", deviceId, true),
-          detailBlock("Type", device.kind),
-          detailBlock("Visible links", String(connected.length)),
+          detailBlock("Heard by", receivers.map(link => observerName(link.observer_id)).join(", ") || "None reported"),
+          detailBlock("Hears", observer ? heard.map(link => displayName(link.neighbor_id)).join(", ") || "None reported" : "Unknown · no table"),
+          bestReceiver(deviceId),
+          detailBlock("RF report from", latest ? observerName(latest.observer_id) : "None reported"),
+          ...reportTimes(latest?.heard_at, latest),
         );
-        if (observer) {
-          elements.detail.append(
-            detailBlock("Snapshot reported", `${formatAge(observer.reported_at)} ago · ${formatClock(observer.reported_at)}`),
-            detailBlock("Broker received", `${formatAge(observer.received_at)} ago · ${formatClock(observer.received_at)}`),
-            scopeBlock("Observer flood scopes", observer.scopes),
-          );
-        }
+        if (observer) elements.detail.append(
+          detailBlock("Own snapshot · source / receipt", `${timeLabel(observer.reported_at)} / ${timeLabel(observer.received_at)}`),
+          scopeBlock("Observer flood scopes", observer.scopes),
+        );
       }
       function renderMetrics() {
         const stats = state.topology.stats || {};
@@ -493,15 +911,16 @@
         elements.status.textContent = `${stats.responded || 0} responded · ${stats.unresolved || 0} unresolved`;
         elements.freshness.textContent = stats.last_update ? formatAge(stats.last_update) : "--";
         elements.clock.textContent = stats.last_update ? `Reported ${formatClock(stats.last_update)}` : "Waiting for neighbor data";
-        const connected = Boolean(state.broker.connected);
-        elements.statusPill.classList.toggle("connected", connected);
-        elements.statusText.textContent = connected ? "Connected" : "Disconnected";
       }
       const renderScheduler = window.DashboardUI.createRenderScheduler((sections) => {
         if (sections.has("metrics")) renderMetrics();
         if (sections.has("graph") || sections.has("table")) {
+          if (sections.has("graph")) updateScopes();
           const links = filteredLinks();
           if (sections.has("graph")) renderGraph(links);
+          else if (elements.colorMode.value === "freshness") {
+            edgeColors.forEach((link, line) => line.setAttribute("stroke", linkColor(link)));
+          }
           if (sections.has("table")) renderTable(links);
         }
         if (sections.has("detail")) renderDetail();
@@ -534,38 +953,95 @@
       });
       applyTheme(localStorage.getItem("theme") || "dark");
 
-      const scheme = location.protocol === "https:" ? "wss" : "ws";
-      let ws = null;
-      let reconnectTimer = null;
-      let reconnectDelay = 1000;
+      const isId = id => typeof id === "string" && id.length > 0;
+      const validScopes = row => row.scopes === undefined || Array.isArray(row.scopes);
+      const validObserver = row => isId(row?.observer_id) && validScopes(row);
+      const validLink = row => typeof row?.status === "string" && validScopes(row);
+      function validTopology(topology) {
+        return Array.isArray(topology?.observers) && topology.observers.every(validObserver) &&
+          Array.isArray(topology.devices) && topology.devices.every(row => isId(row?.device_id)) &&
+          Array.isArray(topology.links) && topology.links.every(row =>
+            validLink(row) && isId(row.observer_id) && isId(row.neighbor_id)) &&
+          window.DashboardUI.isRecord(topology.stats);
+      }
+
+      // Each upsert replaces one observer's complete outgoing link set.
+      // Rebuild the derived counts from surviving links, including devices
+      // which are still peers after their own observer record was removed.
+      function applyNeighborDelta({ upsert, removed, names: updates = {} }) {
+        if (!Array.isArray(removed) || !removed.every(isId) || !Array.isArray(upsert)) return false;
+        const changed = new Set(removed);
+        const replacements = [];
+        const newLinks = [];
+        for (const record of upsert) {
+          if (!validObserver(record) || !Number.isFinite(record.reported_at) ||
+              !Array.isArray(record.neighbors) || changed.has(record.observer_id)) return false;
+          const { neighbors, ...observer } = record;
+          const { observer_id, reported_at, received_at } = observer;
+          changed.add(observer_id);
+          replacements.push({ ...observer, neighbor_count: neighbors.length });
+          for (const neighbor of neighbors) {
+            if (!validLink(neighbor) || !isId(neighbor.pubkey)) return false;
+            const { pubkey, ...details } = neighbor;
+            newLinks.push({ ...details, neighbor_id: pubkey, observer_id, reported_at, received_at });
+          }
+        }
+        const unchanged = row => !changed.has(row.observer_id);
+        const observers = state.topology.observers.filter(unchanged).concat(replacements);
+        const links = state.topology.links.filter(unchanged).concat(newLinks);
+        const byObserver = (a, b) => a.observer_id.localeCompare(b.observer_id);
+        observers.sort(byObserver);
+        links.sort((a, b) => byObserver(a, b) || a.neighbor_id.localeCompare(b.neighbor_id));
+
+        const names = new Map(state.topology.devices.map(device => [device.device_id, device.name]));
+        for (const [id, name] of Object.entries(updates)) {
+          if (typeof name !== "string") return false;
+          names.set(id, name);
+        }
+        const devices = new Map();
+        let lastUpdate = 0;
+        let responded = 0;
+        for (const observer of observers) {
+          const id = observer.observer_id;
+          devices.set(id, { device_id: id, name: observer.origin || names.get(id) || "", kind: "observer", observer_count: 0 });
+          lastUpdate = Math.max(lastUpdate, observer.reported_at || 0);
+        }
+        for (const link of links) {
+          const id = link.neighbor_id;
+          if (!devices.has(id)) {
+            devices.set(id, { device_id: id, name: names.get(id) || "", kind: "neighbor", observer_count: 0 });
+          }
+          devices.get(id).observer_count++;
+          if (link.status === "responded") responded++;
+        }
+        const deviceList = Array.from(devices.values()).sort((a, b) =>
+          (a.kind !== "observer") - (b.kind !== "observer") || (a.name || a.device_id).localeCompare(b.name || b.device_id));
+        applyTopology({
+          observers, devices: deviceList, links,
+          stats: { observers: observers.length, devices: devices.size, links: links.length,
+            responded, unresolved: links.length - responded, last_update: lastUpdate },
+        });
+      }
+
       function connectWebSocket() {
-        clearTimeout(reconnectTimer);
-        ws = new WebSocket(`${scheme}://${location.host}/ws?page=neighbors`);
-        ws.addEventListener("open", () => { reconnectDelay = 1000; });
-        ws.addEventListener("message", (event) => {
-          const message = JSON.parse(event.data);
-          if (message.type === "snapshot") {
-            state.broker = message.broker || {};
+        window.DashboardUI.connectStream("neighbors", message => {
+          if (message.type === "snapshot" || message.type === "neighbors_update") {
+            if (!validTopology(message.neighbors)) return false;
+            if (message.type === "snapshot") state.broker = message.broker;
             applyTopology(message.neighbors);
-            renderScheduler.flush();
-          } else if (message.type === "neighbors_update") {
-            applyTopology(message.neighbors);
+            if (message.type === "snapshot") renderScheduler.flush();
+          } else if (message.type === "neighbors_delta") {
+            return applyNeighborDelta(message);
           } else if (message.type === "broker_status") {
-            state.broker = message.broker || {};
+            state.broker = message.broker;
             renderScheduler.request("metrics");
+          } else {
+            return false;
           }
         });
-        ws.addEventListener("close", () => {
-          state.broker.connected = false;
-          renderScheduler.request("metrics");
-          reconnectTimer = setTimeout(connectWebSocket, reconnectDelay);
-          reconnectDelay = Math.min(reconnectDelay * 2, 30000);
-        });
-        ws.addEventListener("error", () => ws.close());
       }
-      window.addEventListener("beforeunload", () => clearTimeout(reconnectTimer));
       connectWebSocket();
-      setInterval(() => renderScheduler.request("metrics", "table", "detail"), 15000);
+      window.DashboardUI.pageInterval(() => renderScheduler.request("metrics", "table", "detail"), 15000);
       renderAll();
     </script>
   </body>

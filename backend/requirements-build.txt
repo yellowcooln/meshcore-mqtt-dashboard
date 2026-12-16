@@ -1,0 +1,2 @@
+# Keep installer tooling visible to the /backend pip scan.
+pip==26.3.1

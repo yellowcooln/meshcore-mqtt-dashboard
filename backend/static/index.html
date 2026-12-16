@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-analyzer="__ANALYZER__" data-node-base="__NODE_BASE__">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -109,6 +109,14 @@
 
       .node-name {
         font-weight: 600;
+      }
+
+      .node-emoji {
+        margin-inline-end: 0.375em;
+      }
+
+      .node-emoji::after {
+        content: "\2060"; /* Keep the emoji with the first letter on narrow screens. */
       }
 
       .tag {
@@ -251,7 +259,7 @@
           <button class="theme-toggle" id="theme-toggle" type="button">Light Mode</button>
           <div class="status-pill" id="status-pill">
             <span class="status-dot"></span>
-            <span id="status-text">Disconnected</span>
+            <span id="status-text">Connecting…</span>
           </div>
         </div>
       </header>
@@ -337,8 +345,6 @@
       const elements = {
         title: document.getElementById("dash-title"),
         subtitle: document.getElementById("dash-subtitle"),
-        statusPill: document.getElementById("status-pill"),
-        statusText: document.getElementById("status-text"),
         brokerHost: document.getElementById("broker-host"),
         brokerMeta: document.getElementById("broker-meta"),
         nodesOnline: document.getElementById("nodes-online"),
@@ -439,8 +445,8 @@
         (data.nodes || []).forEach((node) => {
           state.nodes.set(node.node_id, node);
         });
-        if (!selectedNodeId && state.nodes.size) {
-          selectedNodeId = state.nodes.keys().next().value;
+        if (!state.nodes.has(selectedNodeId)) {
+          selectedNodeId = null;
         }
         liveRenderer.request("all");
         liveRenderer.flush();
@@ -450,9 +456,6 @@
         state.nodes.set(node.node_id, node);
         if (stats) {
           state.stats = stats;
-        }
-        if (!selectedNodeId) {
-          selectedNodeId = node.node_id;
         }
         liveRenderer.request("nodes", "stats");
         if (node.node_id === selectedNodeId) liveRenderer.request("nodeDetail");
@@ -481,9 +484,6 @@
       }
 
       function renderBroker() {
-        const connected = Boolean(state.broker.connected);
-        elements.statusPill.classList.toggle("connected", connected);
-        elements.statusText.textContent = connected ? "Connected" : "Disconnected";
         const host = state.broker.display_host || (state.broker.host ? `${state.broker.host}:${state.broker.port}` : "--");
         elements.brokerHost.textContent = host;
         const transport = state.broker.transport || "tcp";
@@ -518,6 +518,26 @@
         elements.messagesRate.textContent = `${rate}/min`;
         elements.messagesTotal.textContent = `${formatNumber(state.stats.messages_total || 0)} messages total`;
 
+      }
+
+      const nameSegments = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
+
+      function renderNodeName(target, name) {
+        // Keep flags, skin tones and joined emoji intact. Only the visual gap
+        // changes: copying, filtering and sorting use the original name.
+        let end = 0;
+        for (const { segment } of nameSegments?.segment(name) ?? []) {
+          if (!/^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3)/u.test(segment)) break;
+          end += segment.length;
+        }
+        if (!end || end === name.length || /\s/u.test(name[end])) {
+          target.textContent = name;
+          return;
+        }
+        const icon = document.createElement("bdi");
+        icon.className = "node-emoji";
+        icon.textContent = name.slice(0, end);
+        target.replaceChildren(icon, name.slice(end));
       }
 
       function renderNodes() {
@@ -556,20 +576,31 @@
             id.className = "node-name";
             const seen = document.createElement("td");
             [statusCell, id, seen].forEach(cell => row.appendChild(cell));
-            row.addEventListener("click", () => {
-              selectedNodeId = node.node_id;
+            const select = () => {
+              selectedNodeId = row.dataset.nodeId;
               renderNodeDetail();
               renderNodes();
+            };
+            row.tabIndex = 0;
+            row.setAttribute("aria-controls", "node-detail");
+            row.addEventListener("click", select);
+            row.addEventListener("keydown", event => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                select();
+              }
             });
             cached = { row, tag, id, seen };
             nodeRows.set(node.node_id, cached);
           }
-          cached.row.classList.toggle("selected", node.node_id === selectedNodeId);
+          const selected = node.node_id === selectedNodeId;
+          cached.row.classList.toggle("selected", selected);
+          cached.row.setAttribute("aria-selected", String(selected));
           cached.tag.className = "tag" + (node.online ? "" : " offline");
           const status = node.online ? "Online" : "Offline";
           if (cached.tag.textContent !== status) cached.tag.textContent = status;
           const displayName = node.name || node.node_id;
-          if (cached.id.textContent !== displayName) cached.id.textContent = displayName;
+          if (cached.id.textContent !== displayName) renderNodeName(cached.id, displayName);
           cached.id.title = node.name ? node.node_id : "";
           const age = formatAge(node.last_seen);
           if (cached.seen.textContent !== age) cached.seen.textContent = age;
@@ -585,6 +616,10 @@
           return;
         }
         const online = isOnline(node);
+        const roleSource = {
+          override: "Manual override", payload: "Device report", signed_advert: "Signed advert",
+          payload_hint: "Inferred from software",
+        }[node.role_source] || "Not reported";
         const details = node.details || {};
         const detailItems = Object.entries(details)
           .map(
@@ -599,11 +634,11 @@
           </div>
           <div class="detail">
             <span>Node</span>
-            <div class="mono">${escapeHtml(node.node_id)}</div>
+            <div class="mono" id="node-key">${escapeHtml(node.node_id)}</div>
           </div>
           <div class="detail">
             <span>Name</span>
-            <div>${escapeHtml(node.name || "--")}</div>
+            <div id="node-display-name"></div>
           </div>
           <div class="detail">
             <span>Role</span>
@@ -611,7 +646,7 @@
           </div>
           <div class="detail">
             <span>Role Source</span>
-            <div>${escapeHtml(node.role_source || "--")}</div>
+            <div>${escapeHtml(roleSource)}</div>
           </div>
           <div class="detail">
             <span>Last Seen</span>
@@ -623,6 +658,9 @@
           </div>
           <div class="details-list">${detailItems}</div>
         `;
+        renderNodeName(document.getElementById("node-display-name"), node.name || "--");
+        const link = DashboardUI.nodeLink(node.node_id, node.node_id);
+        if (link) document.getElementById("node-key").replaceChildren(link);
       }
 
       function renderBrokerDetail() {
@@ -677,7 +715,7 @@
         return null;
       }
 
-      async function init() {
+      function init() {
         const storedTheme = localStorage.getItem("theme");
         if (storedTheme === "light") {
           document.documentElement.setAttribute("data-theme", "light");
@@ -687,24 +725,36 @@
           elements.themeToggle.textContent = "Light Mode";
         }
 
-        const scheme = location.protocol === "https:" ? "wss" : "ws";
-        const ws = new WebSocket(`${scheme}://${location.host}/ws?page=dashboard`);
-        ws.addEventListener("message", (event) => {
-          const data = JSON.parse(event.data);
+        const isId = id => typeof id === "string" && id.length > 0;
+        const validNode = node => isId(node?.node_id) && (node.name == null || typeof node.name === "string");
+        const validStats = stats => Number.isFinite(stats?.messages_total);
+        const validValue = value => typeof value === "string" || Number.isFinite(value);
+        DashboardUI.connectStream("dashboard", data => {
           if (data.type === "snapshot") {
+            if (!Array.isArray(data.nodes) || !data.nodes.every(validNode) || !validStats(data.stats) ||
+                !DashboardUI.isRecord(data.sys_topics) || !Object.values(data.sys_topics).every(row => validValue(row?.value))) return false;
             applySnapshot(data);
           } else if (data.type === "node_update") {
+            if (!validNode(data.node) || ("stats" in data && !validStats(data.stats))) return false;
             applyNodeUpdate(data.node, data.stats);
+          } else if (data.type === "stats_update") {
+            if (!validStats(data.stats)) return false;
+            state.stats = data.stats;
+            liveRenderer.request("stats");
           } else if (data.type === "sys_update") {
+            if (!isId(data.topic) || !validValue(data.value)) return false;
             applySysUpdate(data.topic, data.value);
           } else if (data.type === "broker_status") {
             applyBrokerUpdate(data.broker);
           } else if (data.type === "node_remove") {
+            if (!isId(data.node_id)) return false;
             state.nodes.delete(data.node_id);
             if (selectedNodeId === data.node_id) {
               selectedNodeId = null;
             }
             liveRenderer.request("nodes", "nodeDetail", "stats");
+          } else {
+            return false;
           }
         });
       }
@@ -726,7 +776,7 @@
         }
       });
 
-      setInterval(() => {
+      DashboardUI.pageInterval(() => {
         liveRenderer.request("nodes", "stats", "nodeDetail");
       }, 5000);
 
