@@ -201,6 +201,36 @@ def test_restart_indexes_existing_packets_compares_windows_and_skips_replays(sit
     assert db.execute("SELECT count(*) FROM traffic_observations").fetchone() == (7,)
 
 
+@pytest.mark.parametrize("seconds", [0, 3600])
+def test_window_coverage_is_from_the_same_snapshot_as_the_counts(site, monkeypatch, seconds):
+  # Force a retention-boundary advance between the first SELECT and the
+  # comparison. Full retention affects completeness; half affects the baseline.
+  with site as client:
+    index = app.app.state.insights
+    index.close()  # control the timing of the next WAL commit
+    index.indexing = False
+    def advance(cutoff):
+      with app.packet_db_lock, app.packet_db as db:
+        db.execute("UPDATE observation_cursor SET coverage=? WHERE singleton=1", (cutoff,))
+      index.coverage = cutoff
+
+    advance(time.time() - index.retention)
+    original = app.traffic_insights._summary
+    def summarize(db, start, end, bins=None):
+      result = original(db, start, end, bins)
+      if bins is not None:
+        advance(end - index.retention + 1)
+      return result
+
+    monkeypatch.setattr(app.traffic_insights, "_summary", summarize)
+    result = client.get("/traffic/window", params={"seconds": seconds}).json()
+    assert result["complete"]
+    if seconds:
+      assert result["previous"] is not None
+    else:
+      assert result["previous"] is None
+
+
 def test_window_reads_are_shared_and_nonblocking(site, monkeypatch):
   with site as client:
     send(row())

@@ -368,14 +368,17 @@ def window(index, seconds, build_bursts):
 def _window(index, seconds, build_bursts):
   retention = index.retention
   indexing = index.indexing
-  end = time.time()
-  start = end - seconds
-  width = max(1, math.ceil(seconds / 240))
-  bins = [_bucket(start + offset, width) for offset in range(0, seconds, width)]
   with closing(index.read()) as db:
+    # Pin the WAL snapshot before choosing the window. The worker can advance
+    # the retention boundary while we count a busy window's observations.
+    coverage = db.execute("SELECT coverage FROM observation_cursor WHERE singleton=1").fetchone()[0]
+    end = time.time()
+    start = end - seconds
+    width = max(1, math.ceil(seconds / 240))
+    bins = [_bucket(start + offset, width) for offset in range(0, seconds, width)]
     current = _summary(db, start, end, bins)
     previous = (_summary(db, start - seconds, start)
-                if not indexing and 2 * seconds <= retention and index.coverage <= start - seconds else None)
+                if not indexing and 2 * seconds <= retention and coverage <= start - seconds else None)
   traffic = {"window_seconds": seconds, "history_seconds": seconds,
              "unique_packets_total": current["unique"], "last_packet_at": current["last_packet_at"],
              "packets_per_second": round(current["unique"] / seconds, 3),
@@ -386,7 +389,7 @@ def _window(index, seconds, build_bursts):
     traffic[prefix + "_counts"] = counts
     traffic[prefix + "_rates"] = {key: round(n / seconds, 3) for key, n in counts.items()}
   return {"enabled": True, "indexing": indexing, "seconds": seconds, "start": start, "end": end,
-          "retention_seconds": retention, "complete": not indexing and start >= index.coverage,
+          "retention_seconds": retention, "complete": not indexing and start >= coverage,
           "current": current, "previous": previous, "traffic": traffic}
 
 

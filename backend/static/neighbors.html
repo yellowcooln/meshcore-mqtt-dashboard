@@ -29,6 +29,7 @@
       }
       .toolbar input { flex: 1 1 360px; min-width: 160px; }
       .toolbar select { flex: 0 0 180px; }
+      .toolbar select:where(#status-filter) { flex-basis: max-content; }
       .toolbar input:focus, .toolbar select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 
       .topology-grid { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(280px, 0.75fr); gap: 16px; margin-bottom: 16px; }
