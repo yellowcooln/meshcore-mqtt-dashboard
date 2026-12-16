@@ -1,22 +1,38 @@
 # Changes
 
 ## v1.4.0 - Unreleased
-- Added optional Beacon and CoreScope node and packet links. Set `BEACON_URL` or `CORESCOPE_URL` to the public site root. Select a Dashboard row to reveal its link in Node Detail. Beacon resolves full node keys on demand. Both settings default to blank.
-- Added a small gap after leading emoji in the Nodes list and Node Detail, without changing the names used for search or copying.
-- Fixed false Room Server labels for MQTT uploaders. Node Detail shows the source of each role and uses signed adverts only for matching public keys. Unconfirmed devices without specific software evidence show Unknown.
-- Added selectable Traffic windows, previous-period comparisons, per-type counts and paginated chart drilldowns. Reception statistics distinguish repeated uploads and multiple receivers from unique packets. Top Observers and verified advert originators are ranked separately.
-- Added a focusable Neighbors graph with pan, zoom, direction highlights, flood-scope filtering and SNR, discovery or age colors. Device details distinguish reciprocal reports from missing data.
-- Added neighbor changes, count and SNR history with independent retention (`NEIGHBOR_HISTORY_SECONDS`, default 7 days). The first upgrade uses saved reports as baselines.
-- Added app installation on HTTPS or localhost, shortcuts and an offline retry screen without caching telemetry.
-- Fixed battery reports expiring with the shorter packet history. Battery backfill now recognizes normally saved JSON and numeric packet types, and can recover gaps from retained packets.
-- Fixed stale message rates and node counts when the broker goes quiet. Traffic charts now include the current partial interval after reconnecting. Observer rankings and chart headers fit narrow phone and tablet screens.
-- Added automatic reconnection, gap detection and fresh snapshots to the dashboard pages. Battery Info refreshes after new reports without clearing the last good readings on a failed refresh.
-- Reduced live traffic by sending only the selected page's updates, grouping chart events and replacing only changed observer reports. Slow viewers reconnect independently. Existing `/ws` clients keep the original format.
-- Batched SQLite packet and traffic writes and reused a background Node.js battery decoder. Both drain on graceful shutdown. Added an offline delivery and storage benchmark.
-- Added a public `/health` endpoint for MQTT, the broadcaster, the SQLite writer and the optional decoder. Replaced deprecated FastAPI startup and shutdown hooks with a lifespan handler.
-- Updated Python from `3.15.2` to `3.15.3` and Node.js 24 LTS from `24.22.3` to `24.24.0` for runtime and security fixes. Docker builds now refresh their base images and apply Debian updates.
-- Updated FastAPI from `0.165.0` to `0.168.1`, Uvicorn from `0.55.0` to `0.57.0`, and pip from `26.3` to `26.3.1`. Runtime dependencies include `cryptography` `51.0.1` for advert verification and HTTPX2 `2.18.1` for Beacon lookups.
-- Moved scheduled dependency checks to `dev` each weekday, including the separate pip installer pin. Python stays on 3.15 patches and Node.js stays on 24 LTS until a deliberate runtime upgrade.
+
+### Traffic and Neighbors
+
+- Compare traffic over 5 minutes, 15 minutes, 1 hour, 6 hours, 12 hours or 24 hours, subject to packet retention. Select a chart interval or burst to inspect packet classes, directions and paginated observations.
+- Separate unique packets, repeat observations and packets heard by multiple receivers. Top Observers ranks uploads. Top Originators credits verified signed adverts, not the station that uploaded them.
+- Pan, zoom and focus the Neighbors graph. Filter by flood scope and discovery status, switch between SNR, discovery and RF age, and compare reciprocal reports and shared neighbors.
+- Review neighbor additions, omissions, scope changes, counts and SNR over time. `NEIGHBOR_HISTORY_SECONDS` defaults to seven days, independent of packet retention. Recent saved snapshots seed the first baseline.
+
+### Dashboard and integrations
+
+- Open nodes and packets in Beacon or CoreScope. Set `BEACON_URL` or `CORESCOPE_URL`; both default to blank. Beacon takes priority when both URLs are valid and resolves node IDs only on click.
+- Select a Dashboard row to reveal the analyzer link in Node Detail. Leading emoji are spaced without changing names, search or copying.
+- Show the source of each role. Use overrides, device reports, signed adverts matching the full public key or recognized software. Generic MQTT uploaders are no longer labeled as Room Servers.
+- Install the dashboard on HTTPS or localhost with page shortcuts and an offline retry screen. The service worker does not cache telemetry.
+
+### Reliability and performance
+
+- Reconnect live pages automatically and recover missed updates with a fresh snapshot. Send only the updates each page needs, batch Traffic events and isolate slow viewers. Existing `/ws` clients keep the original format.
+- Expire stale message rates and online counts when MQTT goes quiet. Include the current partial interval after reconnecting. Improve chart headers and observer rankings on narrow screens.
+- Keep Battery Info reports for their own retention period. Recover missing reports from retained packets where possible, refresh on arrival and keep the last good view during a temporary fetch failure.
+- Batch SQLite writes and reuse a background Node.js battery decoder. Both drain on graceful shutdown. Add a local benchmark and a public `/health` readiness endpoint covering MQTT, live updates, storage, indexing and decoding.
+
+### Runtime and maintenance
+
+- Update Python `3.15.2` → `3.15.3`, Node.js LTS `24.22.3` → `24.24.0`, FastAPI `0.165.0` → `0.168.1`, Uvicorn `0.55.0` → `0.57.0` and pip `26.3` → `26.3.1`. Pin AnyIO `4.16.0` and include `cryptography` `51.0.1` and HTTPX2 `2.18.1` at runtime.
+- Refresh Docker base images and apply Debian updates during builds. Run the supported-version dependency checks against `dev` every weekday, including the pip installer pin.
+
+### Upgrading from v1.3.6
+
+- Keep your `.env`, Compose file and persistent `data/` directory. Back up the stopped service's data before upgrading. Allow disk space for the new SQLite tables and time for the traffic index to catch up. See [Updates and backups](./docs.md#updates-and-backups).
+- Enable neighbor uploads in your MQTT uploader to populate Neighbors. Packet uploads alone are not enough. Firmware or uploader updates may be needed; openHop Repeater supports neighbor uploads.
+- `DASH_API_TOKEN` does not make the dashboard private. Pages, WebSockets and browser-facing analytics remain public. See [API access and privacy](./docs.md#api-access-and-privacy).
 
 ## v1.3.6 - 2026-11-30
 - Updated FastAPI from `0.162.2` to `0.165.0` and Uvicorn from `0.54.0` to `0.55.0`, including current HTTP/WebSocket fixes and explicit Python 3.15 support in Uvicorn.
