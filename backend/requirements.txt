@@ -4,3 +4,4 @@ fastapi==0.168.1
 httpx2==2.18.1
 uvicorn[standard]==0.57.0
 paho-mqtt==2.2.0
+Pillow==13.0.0

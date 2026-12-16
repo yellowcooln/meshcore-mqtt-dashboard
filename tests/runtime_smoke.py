@@ -7,6 +7,7 @@ from contextlib import closing
 import importlib.metadata
 import json
 import os
+import re
 from pathlib import Path
 import platform
 import secrets
@@ -74,6 +75,7 @@ def main():
     os.environ.update({
       "MQTT_HOST": "127.0.0.1", "MQTT_PORT": "1", "MQTT_TOPIC": "dependency-smoke/#",
       "SYS_TOPICS_ENABLED": "false", "PACKET_DB_PATH": str(data / "packets.db"),
+      "DASH_LOGO_URL": "/static/pwa/icon-512.png",
       "ROLE_OVERRIDES_FILE": str(data / "roles.json"), "DASH_API_TOKEN": token,
       "DASH_API_TOKEN_HEADER": "X-Dashboard-Token", "DASH_TITLE": "Dependency runtime smoke",
       "BATTERYINFO_ENABLED": "true", "BATTERYINFO_CHANNEL_KEY": "00112233445566778899aabbccddeeff",
@@ -122,6 +124,13 @@ def main():
           # The dashboard exposes its version in startup logs, not in HTML.
           assert f"Starting {dashboard.APP_VERSION}" in log_path.read_text()
           assert "Dependency runtime smoke" in html
+          # A bundled input exercises the production image decoder without a network or mounts.
+          manifest = json.loads(request("/manifest.webmanifest", authorized=False))
+          icon = next(i for i in manifest["icons"] if i["purpose"] == "maskable" and i["sizes"] == "192x192")
+          touch, = re.findall(r'rel="apple-touch-icon" sizes="180x180" href="([^"]+)"', html)
+          for url, fallback in ((icon["src"], "maskable-192.png"), (touch, "apple-touch-icon.png")):
+            png = request(url, authorized=False)
+            assert png.startswith(b"\x89PNG\r\n\x1a\n") and png != request("/static/pwa/" + fallback, authorized=False)
           request("/traffic")
           request("/batteryinfo")
           for path in ("/snapshot", "/stats", "/packets"):

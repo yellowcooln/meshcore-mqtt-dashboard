@@ -142,8 +142,9 @@ newest 65,536 indexed observations. It does not reuse old role guesses.
 Use HTTPS or localhost in a supported browser. Choose **Install app** when
 it appears, the browser's install menu, or **Add to Home Screen** in Safari.
 A plain HTTP LAN IP still works as a website, but is not a secure context for
-service workers. The app starts at `/` and uses `DASH_TITLE`. Shortcuts open
-Dashboard, Traffic, Neighbors and, when enabled, Battery.
+service workers. The app starts at `/` and uses `DASH_TITLE` and the
+[configured logo](#branding-and-links). Shortcuts open Dashboard, Traffic,
+Neighbors and, when enabled, Battery.
 
 The service worker provides a static offline notice and retry link for those
 page routes. It does not save dashboard pages, API responses, credentials,
@@ -269,15 +270,30 @@ under [Updates and backups](#updates-and-backups).
 | --- | --- |
 | `DASH_TITLE` | Dashboard title and associated share metadata. |
 | `DASH_BROKER_HOST` | Display-only broker label, rendered as supplied; does not change `MQTT_HOST`. |
-| `DASH_LOGO_URL` | Optional favicon URL/path ending in `.png`, `.jpg`, or `.jpeg`. |
+| `DASH_LOGO_URL` | Optional favicon and installed app logo. Use a `.png`, `.jpg` or `.jpeg` image. |
 | `DASH_EXTERNAL_URL` | Optional header link; only valid HTTP/HTTPS URLs are accepted. |
 | `DASH_EXTERNAL_LABEL` | Header link text; defaults to `External`. |
 
-A local favicon path such as `/static/logo.png` must point to a file actually
-available inside the container. Custom assets need their own persistent mount
-or custom image; setting the URL does not copy the file. Use an HTTPS URL for
-externally hosted assets on HTTPS sites. The optional link is hidden when its
-URL is blank or invalid.
+Set `DASH_LOGO_URL=/static/logo.png` in `.env` and mount your file alongside
+the existing `data` mount in the dashboard service's `volumes` list:
+
+```yaml
+- ./logo.png:/app/static/logo.png:ro
+```
+
+Alternatively, use a direct public URL such as `https://example.org/logo.jpg`.
+The browser uses it for the favicon. The dashboard fetches it separately for
+app icons, without credentials or redirects. Use HTTPS on HTTPS sites and
+an absolute URL for assets served only by a reverse proxy. Do not put secrets
+in this public setting. Recreate the service after changing `.env` or mounts.
+
+A square image at least 512 px across works best. The dashboard fits the logo
+without cropping into the Apple home-screen icon and both standard and maskable
+app icons. It uses the bundled app icons if the logo is unset, missing, invalid,
+over 4 MiB or 16,777,216 pixels, or the download takes more than three seconds.
+It rechecks on the next icon request after five minutes (30 seconds after a
+failure). An installed shortcut may keep an old icon until you remove it and
+add it again.
 
 ## Node analyzer links
 

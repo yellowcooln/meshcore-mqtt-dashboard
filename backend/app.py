@@ -20,7 +20,7 @@ from typing import Any, Dict, Mapping, Optional, Set
 
 import anyio
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, Request, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import paho.mqtt.client as mqtt
 
@@ -28,6 +28,7 @@ import analyzer
 import neighbor_history
 import traffic_insights
 import packet_writer
+import pwa_icons
 from live_stream import Delivery, PAGES, Viewer
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -254,6 +255,7 @@ async def lifespan(application):
   print(f"[mqtt-dashboard] Starting {APP_VERSION}", flush=True)
   delivery = Delivery()
   application.state.stopping = asyncio.Event()
+  application.state.icons = pwa_icons.IconCache()
   role_overrides = _load_role_overrides()
   advert_roles.clear()
   try:
@@ -312,11 +314,6 @@ role_overrides: Dict[str, str] = {}
 advert_roles = OrderedDict()
 ADVERT_ROLE_LIMIT = 2048
 template_html_cache: Dict[str, str] = {}
-FAVICON_CONTENT_TYPES = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-}
 TRAFFIC_ROUTE_KEYS = ("flood", "direct", "other")
 TRAFFIC_PAYLOAD_KEYS = ("trace", "advert", "message", "other")
 TRAFFIC_HISTORY_SECONDS = (
@@ -425,21 +422,8 @@ def _load_html_template(path: str) -> str:
 
 
 def _resolve_favicon(public_url: str) -> Dict[str, str]:
-  if not DASH_LOGO_URL:
-    return {"url": "", "content_type": ""}
-  parsed = urlparse(DASH_LOGO_URL)
-  if parsed.scheme in ("http", "https") and parsed.netloc:
-    candidate = DASH_LOGO_URL
-  elif parsed.scheme or parsed.netloc:
-    return {"url": "", "content_type": ""}
-  else:
-    candidate = urljoin(public_url, DASH_LOGO_URL)
-  candidate_path = urlparse(candidate).path or ""
-  extension = os.path.splitext(candidate_path.lower())[1]
-  content_type = FAVICON_CONTENT_TYPES.get(extension, "")
-  if not content_type:
-    return {"url": "", "content_type": ""}
-  return {"url": candidate, "content_type": content_type}
+  content_type = pwa_icons.logo_type(DASH_LOGO_URL)
+  return {"url": urljoin(public_url, DASH_LOGO_URL) if content_type else "", "content_type": content_type}
 
 
 def _batteryinfo_channel_label() -> str:
@@ -498,18 +482,19 @@ def _render_html(
   rendered = rendered.replace("__DASH_TITLE__", title)
   rendered = rendered.replace("__DASH_DESCRIPTION__", description)
   rendered = rendered.replace("__DASH_URL__", url)
-  rendered = rendered.replace("__DASH_FAVICON_TAGS__", favicon_tags)
   rendered = rendered.replace("__DASH_EXTERNAL_LINK__", external_link)
   for key, value in (extra_replacements or {}).items():
     rendered = rendered.replace(key, value)
+  rendered = rendered.replace("__DASH_FAVICON_TAGS__", favicon_tags)
   app_name = html_escape(DASH_TITLE.strip() or "MQTT Observatory", quote=True)
+  touch_icon = pwa_icons.icon_url(pwa_icons.APPLE, DASH_LOGO_URL, APP_VERSION)
   pwa_head = (
     '  <link rel="manifest" href="/manifest.webmanifest" />\n'
     '    <meta name="theme-color" content="#09111b" />\n'
     '    <meta name="mobile-web-app-capable" content="yes" />\n'
     '    <meta name="apple-mobile-web-app-capable" content="yes" />\n'
     f'    <meta name="apple-mobile-web-app-title" content="{app_name}" />\n'
-    f'    <link rel="apple-touch-icon" sizes="180x180" href="/static/pwa/apple-touch-icon.png?v={APP_VERSION}" />\n'
+    f'    <link rel="apple-touch-icon" sizes="180x180" href="{touch_icon}" />\n'
     f'    <script defer src="/static/pwa/install.js?v={APP_VERSION}"></script>\n'
   )
   return rendered.replace("</head>", pwa_head + "  </head>", 1)
@@ -3158,6 +3143,17 @@ def _app_shortcuts():
   return [{"name": name, "url": path} for name, path in pages]
 
 
+@app.get("/pwa-icons/{name}", include_in_schema=False)
+async def install_icon(name: str) -> Response:
+  if name not in pwa_icons.VARIANTS:
+    raise HTTPException(404)
+  png = await app.state.icons.get(name, DASH_LOGO_URL, STATIC_DIR)
+  headers = {"Cache-Control": "no-store"}
+  if not png:
+    return FileResponse(pwa_icons.BUNDLED / name, media_type="image/png", headers=headers)
+  return Response(png, media_type="image/png", headers=headers)
+
+
 @app.get("/manifest.webmanifest", include_in_schema=False)
 async def manifest() -> JSONResponse:
   name = DASH_TITLE.strip() or "MQTT Observatory"
@@ -3167,10 +3163,9 @@ async def manifest() -> JSONResponse:
     "theme_color": "#09111b", "background_color": "#09111b",
     "shortcuts": _app_shortcuts(),
     "icons": [
-      {"src": f"/static/pwa/{stem}-{size}.png?v={APP_VERSION}", "sizes": f"{size}x{size}",
+      {"src": pwa_icons.icon_url(filename, DASH_LOGO_URL, APP_VERSION), "sizes": f"{size}x{size}",
        "type": "image/png", "purpose": purpose}
-      for stem, purpose in (("icon", "any"), ("maskable", "maskable"))
-      for size in (192, 512)
+      for filename, (size, purpose) in pwa_icons.MANIFEST.items()
     ],
   }, media_type="application/manifest+json", headers={"Cache-Control": "no-store"})
 

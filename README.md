@@ -106,6 +106,7 @@ Settings are loaded from `.env`. See [`.env.example`](./.env.example) for the co
 | `MQTT_TRANSPORT`, `MQTT_WS_PATH` | TCP or WebSocket transport and WebSocket path. |
 | `MQTT_TLS`, `MQTT_CA_CERT` | TLS connection settings. |
 | `WEB_PORT`, `DASH_TITLE` | Web port and dashboard title. |
+| `DASH_LOGO_URL` | Optional [favicon and installed app logo](./docs.md#branding-and-links). The app falls back to the bundled icons. |
 | `DASH_BROKER_HOST` | Display-only broker label; does not change the connection address. |
 | `BEACON_URL`, `CORESCOPE_URL` | Optional [node and packet links](./docs.md#node-analyzer-links). Set one public site root. Beacon takes priority if both are valid. |
 | `SYS_TOPICS_ENABLED` | Show or hide broker `$SYS` telemetry. |

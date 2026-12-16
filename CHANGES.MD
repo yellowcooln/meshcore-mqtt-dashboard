@@ -15,6 +15,7 @@
 - Select a Dashboard row to reveal the analyzer link in Node Detail. Leading emoji are spaced without changing names, search or copying.
 - Show the source of each role. Use overrides, device reports, signed adverts matching the full public key or recognized software. Generic MQTT uploaders are no longer labeled as Room Servers.
 - Install the dashboard on HTTPS or localhost with page shortcuts and an offline retry screen. The service worker does not cache telemetry.
+- Use `DASH_LOGO_URL` for installed app and Apple home-screen icons as well as the favicon. If the logo is missing or unusable, the app uses the bundled icons.
 
 ### Reliability and performance
 
