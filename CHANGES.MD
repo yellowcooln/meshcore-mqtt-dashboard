@@ -1,6 +1,10 @@
 # Changes
 
-## v1.4.0 - Unreleased
+## v1.4.0.1 - Unreleased
+
+- Fix a dashboard stuck on “Connecting…” after an upgrade when the browser reuses an older `live-ui.js`. Dashboard, Traffic, Neighbors and Battery Info now load release-specific JavaScript and CSS from a fresh page on each visit.
+
+## v1.4.0 - 2026-12-16
 
 ### Traffic and Neighbors
 

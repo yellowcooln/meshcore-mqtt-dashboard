@@ -108,7 +108,7 @@
         .graph-shell, #topology-graph { min-height: 400px; height: 400px; }
       }
     </style>
-    <link rel="stylesheet" href="/static/dashboard.css" />
+    <link rel="stylesheet" href="/static/dashboard.css?v=__APP_VERSION__" />
   </head>
   <body>
     <main class="app">
@@ -215,7 +215,7 @@
       <p class="footer-note">Built from the latest <span class="mono">*/neighbors</span> MQTT document reported by each observer. Snapshot age and RF last-heard age are shown separately. <a href="https://github.com/yellowcooln/meshcore-mqtt-dashboard" target="_blank" rel="noopener">GitHub</a></p>
     </main>
 
-    <script src="/static/live-ui.js"></script>
+    <script src="/static/live-ui.js?v=__APP_VERSION__"></script>
     <script>
       const SVG_NS = "http://www.w3.org/2000/svg";
       const state = { topology: { observers: [], devices: [], links: [], stats: {} }, broker: {}, selected: null };

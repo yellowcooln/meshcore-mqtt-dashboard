@@ -8,10 +8,13 @@ class PageShell(HTMLParser):
   def __init__(self):
     super().__init__()
     self.stylesheets = []
+    self.scripts = []
     self.active_links = []
 
   def handle_starttag(self, tag, attrs):
     attrs = dict(attrs)
+    if tag == "script" and attrs.get("src"):
+      self.scripts.append(attrs["src"])
     if tag == "link" and attrs.get("rel") == "stylesheet":
       self.stylesheets.append(attrs.get("href"))
     if tag == "a" and attrs.get("data-active") == "true":
@@ -25,12 +28,25 @@ def test_pages_share_neighbors_styles_and_active_navigation(client, monkeypatch,
   assert response.status_code == 200
   shell = PageShell()
   shell.feed(response.text)
-  assert "/static/dashboard.css" in shell.stylesheets
+  assert shell.stylesheets == [f"/static/dashboard.css?v={dashboard_app.APP_VERSION}"]
   assert shell.active_links == [route]
-  css = client.get("/static/dashboard.css")
+  css = client.get(shell.stylesheets[0])
   assert css.status_code == 200
   assert "--bg: #09111b" in css.text
   assert "--bg: #eef3f8" in css.text
+
+
+@pytest.mark.parametrize("route", ["/", "/traffic", "/neighbors", "/batteryinfo"])
+def test_upgrade_changes_shared_asset_urls_even_with_cached_templates(client, monkeypatch, route):
+  monkeypatch.setattr(dashboard_app, "BATTERYINFO_ENABLED", True)
+  for version in (dashboard_app.APP_VERSION, "vNext"):
+    monkeypatch.setattr(dashboard_app, "APP_VERSION", version)
+    response = client.get(route)
+    shell = PageShell()
+    shell.feed(response.text)
+    assert [s for s in shell.scripts if s.startswith("/static/live-ui.js")] == [f"/static/live-ui.js?v={version}"]
+    assert shell.stylesheets == [f"/static/dashboard.css?v={version}"]
+    assert "no-store" in response.headers.get("cache-control", "")
 
 
 def test_discovery_filter_fits_its_label_and_stacks_on_phones(client):
