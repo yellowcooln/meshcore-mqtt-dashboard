@@ -518,7 +518,7 @@
       #interval-observers { font-size: 0.8rem; margin: 0.8rem 0; }
       #interval-observers > span { min-width: 0; overflow-wrap: anywhere; }
     </style>
-    <link rel="stylesheet" href="/static/dashboard.css" />
+    <link rel="stylesheet" href="/static/dashboard.css?v=__APP_VERSION__" />
   </head>
   <body>
     <main class="app" id="traffic-view">
@@ -793,7 +793,7 @@
       </p>
     </main>
 
-    <script src="/static/live-ui.js"></script>
+    <script src="/static/live-ui.js?v=__APP_VERSION__"></script>
     <script>
       const ROUTE_KEYS = ["flood", "direct", "other"];
       const PAYLOAD_KEYS = ["trace", "advert", "message", "other"];

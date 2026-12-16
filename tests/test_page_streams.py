@@ -8,14 +8,15 @@ import app as dashboard_app
 def check_stream(client, page, route, snapshot, **extra):
   response = client.get(route)
   assert response.status_code == 200
-  shared = client.get("/static/live-ui.js")
+  shared_url = f"/static/live-ui.js?v={dashboard_app.APP_VERSION}"
+  assert f'<script src="{shared_url}"></script>' in response.text
+  shared = client.get(shared_url)
   assert shared.status_code == 200
   fixture = {"page": page, "html": response.text, "shared": shared.text, "snapshot": snapshot, **extra}
   harness = Path(__file__).with_name("live_ui_harness.cjs")
   result = subprocess.run(["node", str(harness), "stream"], input=json.dumps(fixture),
                           text=True, capture_output=True, timeout=10)
   assert result.returncode == 0, result.stdout + result.stderr
-  assert '<script src="/static/live-ui.js"></script>' in response.text
 
 
 def test_dashboard_stream(client):

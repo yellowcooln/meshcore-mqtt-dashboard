@@ -39,7 +39,7 @@ BATTERYINFO_PATH = os.path.join(STATIC_DIR, "batteryinfo.html")
 NEIGHBORS_PATH = os.path.join(STATIC_DIR, "neighbors.html")
 BATTERYINFO_DECODER_PATH = os.path.join(ROOT_DIR, "scripts", "batteryinfo-decoder.cjs")
 DATA_DIR = os.path.join(os.path.dirname(ROOT_DIR), "data")
-APP_VERSION = "v1.4.0"
+APP_VERSION = "v1.4.0.1"
 
 MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
@@ -476,7 +476,8 @@ def _render_html(
     )
   provider, root = analyzer.selected()
   node_base = "/beacon/node/" if provider == "Beacon" else (root + "#/nodes/" if root else "")
-  rendered = template.replace("__ANALYZER__", provider)
+  rendered = template.replace("__APP_VERSION__", APP_VERSION)
+  rendered = rendered.replace("__ANALYZER__", provider)
   rendered = rendered.replace("__NODE_BASE__", html_escape(node_base, quote=True))
   rendered = rendered.replace("__PACKET_BASE__", html_escape(root, quote=True))
   rendered = rendered.replace("__DASH_TITLE__", title)
@@ -3184,19 +3185,24 @@ def service_worker() -> Response:
   )
 
 
+def _page_response(html: str) -> HTMLResponse:
+  # The shell selects the release-specific assets. Keep the assets cacheable, not the shell.
+  return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/")
 async def index(request: Request) -> HTMLResponse:
-  return HTMLResponse(_render_index_html(str(request.url)))
+  return _page_response(_render_index_html(str(request.url)))
 
 
 @app.get("/traffic")
 async def traffic(request: Request) -> HTMLResponse:
-  return HTMLResponse(_render_traffic_html(str(request.url)))
+  return _page_response(_render_traffic_html(str(request.url)))
 
 
 @app.get("/neighbors")
 async def neighbors(request: Request) -> HTMLResponse:
-  return HTMLResponse(_render_neighbors_html(str(request.url)))
+  return _page_response(_render_neighbors_html(str(request.url)))
 
 
 @app.get("/neighbors/history")
@@ -3220,7 +3226,7 @@ def neighbors_data() -> JSONResponse:
 async def batteryinfo(request: Request) -> HTMLResponse:
   if not BATTERYINFO_ENABLED:
     raise HTTPException(status_code=404, detail="Not Found")
-  return HTMLResponse(_render_batteryinfo_html(str(request.url)))
+  return _page_response(_render_batteryinfo_html(str(request.url)))
 
 
 @app.get("/batteryinfo/data")
