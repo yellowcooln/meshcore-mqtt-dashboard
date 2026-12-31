@@ -329,3 +329,24 @@ def test_raw_frame_boundaries():
   assert _inspect_frame(6, "190001")[2] == "malformed"
   assert _inspect_frame(8, "21001234")[2] == "malformed"
   assert _inspect_frame(5, "15" + "00" * 800)[2] == "unsupported"
+
+
+def test_upgrade_existing_index_replays_checks_once_and_cleans_up(site):
+  with site as client:
+    send(row(kind=10, raw="2900F301020304"))
+    send(row(kind=10, raw="29000301020304"))
+    initial = ready(client, 2)["current"]
+    assert initial["ack_remaining"] == {"0": 1, "15": 1}
+    assert initial["unique"] == 1
+  # Model the previous release: populated index and cursor, no frame checks.
+  with closing(sqlite3.connect(app.PACKET_DB_PATH)) as db, db:
+    db.execute("DROP TRIGGER purge_frame_check")
+    db.execute("DROP TABLE frame_checks")
+    assert db.execute("SELECT last_id FROM observation_cursor").fetchone()[0] >= 2
+  for _ in range(2):
+    with site as client:
+      assert ready(client, 2)["current"] == initial
+  with closing(sqlite3.connect(app.PACKET_DB_PATH)) as db, db:
+    assert db.execute("SELECT COUNT(*) FROM frame_checks").fetchone() == (2,)
+    db.execute("DELETE FROM traffic_observations WHERE id=(SELECT MIN(id) FROM traffic_observations)")
+    assert db.execute("SELECT COUNT(*) FROM frame_checks").fetchone() == (1,)
