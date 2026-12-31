@@ -1,5 +1,10 @@
 # Changes
 
+## v1.4.1 - Unreleased
+
+- Update the MeshCore packet decoder used by Battery Info from 0.3.0 to 0.4.0.
+- Update FastAPI to 0.170.8, Uvicorn to 0.58.0, HTTPX2 to 2.18.4 and AnyIO to 4.17.0.
+
 ## v1.4.0.1 - 2026-12-16
 
 - Fix a dashboard stuck on “Connecting…” after an upgrade when the browser reuses an older `live-ui.js`. Dashboard, Traffic, Neighbors and Battery Info now load release-specific JavaScript and CSS from a fresh page on each visit.
