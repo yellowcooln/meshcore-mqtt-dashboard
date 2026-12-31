@@ -304,3 +304,28 @@ def test_interval_watermark_excludes_late_commits_within_the_same_range(site):
     assert second["next_before"] is None
     assert [r["id"] for r in first["packets"] + second["packets"]] == list(range(51, 0, -1))
     assert client.get("/traffic/interval", params={**page, "through": 1}).status_code == 410
+
+
+def test_frame_checks_preserve_uploads_and_unique_counts(site):
+  with site as client:
+    for raw in ("29002301020304", "29002301020304", "29001301", "2900ff1122",
+                "29c000", "2996" + "aa" * 66 + "2301020304", "zz", "2901aa", None):
+      send(row(kind=10, raw=raw))
+    send(row(kind=6, raw="1900" + "ab" * 19))
+    send(row(kind=8, raw="2100" + "cd" * 20))
+    current = ready(client, 11)["current"]
+    assert current["types"] == {"Multipart": 1, "Group data": 1, "Path": 1}
+    assert current["frames"] == {"multi_ack": 2, "multipart_other": 1, "malformed": 4,
+                                 "oversized_path": 1, "unavailable": 1, "group_data": 1, "path": 1}
+    assert current["ack_remaining"] == {"2": 2}
+
+
+def test_raw_frame_boundaries():
+  from traffic_insights import _inspect_frame
+  assert _inspect_frame(10, "280102030460" + "00" * 64 + "0301020304")[2] == "ack:0"
+  assert _inspect_frame(10, "2900f301020304")[2] == "ack:15"
+  assert _inspect_frame(5, "190001")[2] == "type_mismatch"
+  assert _inspect_frame(5, "550001")[2] == "unsupported"
+  assert _inspect_frame(6, "190001")[2] == "malformed"
+  assert _inspect_frame(8, "21001234")[2] == "malformed"
+  assert _inspect_frame(5, "15" + "00" * 800)[2] == "unsupported"

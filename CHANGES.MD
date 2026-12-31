@@ -2,6 +2,8 @@
 
 ## v1.4.1 - Unreleased
 
+- Compare raw frame checks per upload in Traffic, including Group Data, encrypted Path, multipart ACKs and malformed paths. Unique packet counts remain separate.
+- Fix Battery Info decoding for transport routes and reject invalid paths and non-text frames.
 - Update the MeshCore packet decoder used by Battery Info from 0.3.0 to 0.4.0.
 - Update FastAPI to 0.170.8, Uvicorn to 0.58.0, HTTPX2 to 2.18.4 and AnyIO to 4.17.0.
 

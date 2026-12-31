@@ -582,3 +582,19 @@ def test_decoder_retries_batch_after_transient_database_error(battery_db, monkey
     app._stop_decoder()
   assert len(calls) == 2
   assert app._fetch_batteryinfo()["stats"]["reports"] == 1
+
+
+def test_decoder_transport_paths_and_wrong_envelopes():
+  key = "56" * 16
+  raw = _build_group_text_raw(key, "Hut: battery=4.10V 92%", 1710000001)
+  body = raw[4:]
+  good = [raw, "140102030400" + body, "170102030460" + "AA" * 64 + body,
+          "1681AABBCC" + body]
+  bad = ["1596" + "AA" * 66 + body, "15C0" + body, "1900" + body,
+         "5500" + body, "14010203", raw[:-2], raw + "00", "15FF", "15F"]
+  result = subprocess.run(["node", dashboard_app.BATTERYINFO_DECODER_PATH], text=True,
+                          input=json.dumps({"channelKey": key, "rawHexes": bad + good}),
+                          capture_output=True, timeout=5, check=True)
+  decoded = json.loads(result.stdout)["results"]
+  assert set(decoded) == set(good)
+  assert all(decoded[packet] == decoded[raw] for packet in good)

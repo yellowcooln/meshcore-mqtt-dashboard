@@ -85,7 +85,7 @@
         letter-spacing: normal;
       }
 
-      #packet-classes summary {
+      :is(#packet-classes, #frame-checks) summary {
         padding: 10px 0;
         font-size: 0.85rem;
         font-weight: 650;
@@ -93,7 +93,7 @@
         color: var(--accent);
       }
 
-      #packet-classes summary:hover { text-decoration: underline; }
+      :is(#packet-classes, #frame-checks) summary:hover { text-decoration: underline; }
       #efficiency { margin: 8px 0 0; line-height: 1.6; font-size: 0.83rem; }
       #originators-list { font-size: 0.85rem; overflow-wrap: anywhere; }
 
@@ -732,6 +732,15 @@
               <thead><tr><th>Metric</th><th>Now</th><th>Prior</th><th>Change</th></tr></thead>
               <tbody id="window-comparison"></tbody>
             </table>
+            <details id="frame-checks">
+              <summary>Raw frame checks by upload</summary>
+              <p class="panel-sub">Repeated uploads count separately. These checks inspect framing, not message content or authenticity. Missing raw data is not a malformed packet.</p>
+              <table class="comparison" aria-label="Raw frame checks by upload">
+                <thead><tr><th>Frame</th><th>Now</th><th>Prior</th><th>Change</th></tr></thead>
+                <tbody id="frame-counts"></tbody>
+              </table>
+              <p class="panel-sub" id="ack-remaining"></p>
+            </details>
             <details id="packet-classes">
               <summary>Packet classes by unique count</summary>
               <table class="comparison" aria-label="Detailed packet classes">
@@ -989,6 +998,17 @@
           comparisonRow("Active observers", current.observers, previous?.observers),
           ...ROUTE_KEYS.map(key => comparisonRow(ROUTE_META[key].label, current.route_counts[key], previous?.route_counts[key]))
         );
+        const labels = {
+          group_data: "Group Data", path: "Encrypted Path", multi_ack: "Multipart ACK",
+          multipart_other: "Other multipart", other: "Other frames", malformed: "Malformed",
+          oversized_path: "Path over 64 bytes", type_mismatch: "Type mismatch",
+          unsupported: "Unsupported", unavailable: "Not checked"
+        };
+        byId("frame-counts").replaceChildren(...Object.entries(labels).map(([key, label]) =>
+          comparisonRow(label, current.frames?.[key] ?? 0, previous?.frames && (previous.frames[key] ?? 0))));
+        const remaining = Object.entries(current.ack_remaining || {}).map(([n, count]) =>
+          `${n} remaining: ${formatNumber(count)}`);
+        byId("ack-remaining").textContent = remaining.length ? `Multipart ACK uploads · ${remaining.join(" · ")}` : "";
         const types = new Set([...Object.keys(current.types), ...Object.keys(previous?.types || {})]);
         byId("class-counts").replaceChildren(...Array.from(types, label => comparisonRow(label,
           Object.hasOwn(current.types, label) ? current.types[label] : 0,

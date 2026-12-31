@@ -49,7 +49,7 @@ function connect() {
   sockets.at(-1).sendFrame({type:'snapshot', revision:0, broker:{connected:true}, traffic:live});
   assert.equal(el('status-text').textContent, 'MQTT connected');
 }
-const current = {observations:15, unique:10, repeated:5, observers:3, multi_observer:4,
+const current = {frames:{multi_ack:3}, ack_remaining:{2:3}, observations:15, unique:10, repeated:5, observers:3, multi_observer:4,
   avg_observations:1.5, multi_percent:40, rx:12, tx:2, unknown:1,
   route_counts:{flood:8, direct:1, other:1}, types:{Request:2, Advert:3, 'Direct message':4, Other:1},
   top_observers:traffic.top_talkers, top_originators:[{node_id:'cd'.repeat(32),name:null,packets:2}], attributed:2};
@@ -160,6 +160,8 @@ assert.match(compare, /Observations\s*15\s*17\s*-2/);
 assert.match(compare, /Unique packets\s*10\s*8\s*\+2/);
 assert.match(compare, /Active observers\s*3\s*1\s*\+2/);
 assert.match(compare, /Flood\s*8\s*2\s*\+6/);
+assert.match(text(el('frame-counts')), /Multipart ACK\s*3/);
+assert.match(text(el('ack-remaining')), /2 remaining: 3/);
 assert.match(text(el('class-counts')), /Request\s*2\s*0\s*\+2/);
 assert.ok(text(el('class-counts')).includes(hostile));
 assert.match(text(el('class-counts')), /0\s*4\s*-4/);

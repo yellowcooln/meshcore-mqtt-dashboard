@@ -16,11 +16,18 @@ function extractGroupTextPayload(rawHex) {
   if (raw.length < 3) {
     return null;
   }
-  const pathLen = raw[1];
+  if ((raw[0] >> 2) !== 5) return null;
+  const route = raw[0] & 3;
+  const offset = route === 0 || route === 3 ? 5 : 1;
+  if (offset >= raw.length) return null;
+  const pathLen = raw[offset];
   const pathHashSize = ((pathLen >> 6) & 0x03) + 1;
   const pathHashCount = pathLen & 0x3F;
-  const payloadOffset = 2 + (pathHashSize * pathHashCount);
-  if (payloadOffset >= raw.length) {
+  const pathBytes = pathHashSize * pathHashCount;
+  if (pathHashSize === 4 || pathBytes > 64) return null;
+  const payloadOffset = offset + 1 + pathBytes;
+  const ciphertextBytes = raw.length - payloadOffset - 3;
+  if (ciphertextBytes <= 0 || ciphertextBytes % 16 !== 0) {
     return null;
   }
   return new Uint8Array(raw.subarray(payloadOffset));

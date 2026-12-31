@@ -55,24 +55,56 @@ def _verified_advert(body):
   return body[:32].hex()
 
 
-def _frame_body(kind, raw):
-  if len(raw) > 1024 or not re.fullmatch(r"(?:[a-f0-9]{2}){3,512}", raw):
-    return None, None
+def _inspect_frame(kind, raw):
+  # Structural checks only. Never authenticate senders or decrypt channel data here.
+  if not raw:
+    return None, None, "unavailable"
+  if len(raw) > 1024:
+    return None, None, "unsupported"
+  if not re.fullmatch(r"(?:[a-f0-9]{2}){3,512}", raw):
+    return None, None, "malformed"
   data = bytes.fromhex(raw)
-  if data[0] >> 2 != kind or kind not in TYPES:
-    return None, None
+  if data[0] >> 6 or kind not in TYPES:
+    return None, None, "unsupported"
+  if data[0] >> 2 != kind:
+    return None, None, "type_mismatch"
   offset = 5 if data[0] & 3 in (0, 3) else 1
   if offset >= len(data):
-    return None, None
+    return None, None, "malformed"
   width, hops = (data[offset] >> 6) + 1, data[offset] & 63
+  if width == 4:
+    return None, None, "malformed"
+  if width * hops > 64:
+    return None, None, "oversized_path"
   body = data[offset + 1 + width * hops:]
-  if width == 4 or not body:
-    return None, None
-  return body, hops
+  if not body:
+    return None, None, "malformed"
+  status = "other"
+  if kind in (5, 6, 8):
+    prefix = 4 if kind == 8 else 3
+    if len(body) <= prefix or (len(body) - prefix) % 16:
+      status = "malformed"
+    elif kind in (6, 8):
+      status = "group_data" if kind == 6 else "path"
+  elif kind == 10:
+    if len(body) < 3:
+      status = "malformed"
+    elif body[0] & 15 == 3:
+      status = f"ack:{body[0] >> 4}" if len(body) == 5 else "malformed"
+    else:
+      status = "multipart_other"
+  return body, hops, status
+
+
+def _frame_body(kind, raw):
+  return _inspect_frame(kind, raw)[:2]
 
 
 def _frame(kind, raw):
-  body, hops = _frame_body(kind, raw)
+  return _identity(kind, *_frame_body(kind, raw))
+
+
+def _identity(kind, body, hops):
   if body is None:
     return None, None
   # Hash the immutable payload, not the receiver-specific route. Traces also
@@ -140,13 +172,14 @@ def _project(row, redact):
   raw = raw.strip().lower() if isinstance(raw, str) else ""
   # Different path bytes do not make another packet with the same mesh hash.
   # With no identity, keep unrelated observations separate, never group by type.
-  derived, sender = _frame(kind, raw) if raw and (kind == 4 or not digest) else (None, None)
+  body, hops, status = _inspect_frame(kind, raw)
+  derived, sender = _identity(kind, body, hops) if raw and (kind == 4 or not digest) else (None, None)
   identity = digest or derived or (
     hashlib.sha256(raw.encode("utf8", "replace")).digest()[:16] if raw else number)
   # A mismatched outer hash must not assign a verified identity to another packet.
   if digest and digest != derived:
     sender = None
-  return (number, ts, observer, name, direction, kind, route, identity, digest, sender)
+  return (number, ts, observer, name, direction, kind, route, identity, digest, sender, status)
 
 
 def recent_advert_roles(db, cutoff, limit):
@@ -193,6 +226,13 @@ class Index:
       db.execute("""INSERT OR IGNORE INTO observation_cursor
         SELECT 1, 0, COALESCE(MIN(ts), ?) FROM packets WHERE ts>=?""",
         (self.coverage, self.coverage - retention))
+      # Separate metadata keeps the old ten-column writer rollback-compatible.
+      # Replay retained rows once, in the existing bounded worker batches.
+      if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='frame_checks'").fetchone():
+        db.execute("UPDATE observation_cursor SET last_id=0 WHERE singleton=1")
+        db.execute("CREATE TABLE frame_checks (observation INTEGER PRIMARY KEY, status TEXT NOT NULL)")
+        db.execute("""CREATE TRIGGER purge_frame_check AFTER DELETE ON traffic_observations
+          BEGIN DELETE FROM frame_checks WHERE observation=OLD.id; END""")
     self.worker = threading.Thread(target=self._run, name="traffic-index", daemon=True)
     self.worker.start()
 
@@ -232,7 +272,10 @@ class Index:
           last = rows[-1][0]
         self.coverage = max(cutoff, self.coverage)
         with db:
-          db.executemany("INSERT OR IGNORE INTO traffic_observations VALUES (?,?,?,?,?,?,?,?,?,?)", entries)
+          db.executemany("INSERT OR IGNORE INTO traffic_observations VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (item[:-1] for item in entries))
+          db.executemany("INSERT OR REPLACE INTO frame_checks VALUES (?,?)",
+                         ((item[0], item[-1]) for item in entries))
           db.execute("UPDATE observation_cursor SET last_id=?, coverage=? WHERE singleton=1",
                      (last, self.coverage))
           if now >= purge_at:
@@ -275,10 +318,15 @@ def _summary(db, start, end, bins=None, *, through=9223372036854775807):
   received = defaultdict(Counter)
   last_seen = {}
   last = 0
-  query = """SELECT ts, observer, name, direction, kind, route, identity, sender
-             FROM traffic_observations WHERE ts >= ? AND ts < ? AND id <= ? ORDER BY ts, id"""
-  for ts, observer, name, direction, kind, route, identity, sender in db.execute(query, (start, end, through)):
+  frames, remaining = Counter(), Counter()
+  query = """SELECT ts, observer, name, direction, kind, route, identity, sender, status
+             FROM traffic_observations LEFT JOIN frame_checks ON observation=id WHERE ts >= ? AND ts < ? AND id <= ? ORDER BY ts, id"""
+  for ts, observer, name, direction, kind, route, identity, sender, status in db.execute(query, (start, end, through)):
     directions[direction] += 1
+    if status and status.startswith("ack:"):
+      remaining[status[4:]] += 1
+      status = "multi_ack"
+    frames[status or "unavailable"] += 1
     category = _payload(kind)
     if observer:
       last_seen[observer] = ts
@@ -323,6 +371,7 @@ def _summary(db, start, end, bins=None, *, through=9223372036854775807):
                 route_lead=max(ROUTES, key=lambda k: mix[k]),
                 payload_lead=max(PAYLOADS, key=lambda k: mix["payload_" + k]))
   return {
+    "frames": dict(frames), "ack_remaining": dict(remaining),
     "observations": total, "unique": unique, "repeated": total - unique,
     "observers": len(observers), "multi_observer": multi,
     "avg_observations": round(total / unique, 2) if unique else 0,
